@@ -1,0 +1,6 @@
+# Build the standalone binary with hoshi-build.
+name: hoshi-logs
+type: go
+go:
+  package: ./cmd/hoshi-logs
+  version_var: main.version

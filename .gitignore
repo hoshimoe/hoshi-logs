@@ -1,0 +1,18 @@
+# Binaries
+hoshi-logs
+hoshi-logs.exe
+/dist/
+/build/
+
+# Runtime data & local databases
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.mmdb
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

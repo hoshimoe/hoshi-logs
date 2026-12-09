@@ -1,0 +1,86 @@
+# hoshi-logs
+
+[English](README.md) · **繁體中文**
+
+**本機執行、伺服器零安裝、透過 SSH 連線管理的多伺服器網頁存取日誌與請求歸因工具。**
+
+只需在自己電腦執行單一靜態執行檔（預設監聽 `127.0.0.1:26830`），即可透過 SSH 直接拉取或即時監看多台 Nginx、Apache、Caddy 伺服器的存取日誌——**遠端伺服器不需安裝任何代理程式、容器或日誌轉發服務**。
+
+---
+
+## 核心特色
+
+- **遠端伺服器零安裝**：直接從本機透過標準 SSH 取得任意伺服器日誌：
+  - **SFTP 增量拉取（預設）**：以 `(server_id, source_id, remote_path)` 獨立追蹤讀取位址與檔案前 64 bytes 指紋，正確偵測 `logrotate` 與 `copytruncate`，並支援一次匯入 `.gz`、`.bz2`、`.xz` 輪轉壓縮檔。
+  - **SSH Exec + 選用 `sudo -n` 模式**：解決 `/var/log/nginx/` 等目錄預設 `root:adm 0640` 權限問題，並支援以原生 `tail -F` 即時串流追蹤。
+- **原生整合 `~/.ssh/config` 與 SSH Agent**：
+  - 支援一鍵從本機 `~/.ssh/config` 匯入主機（支援 `Include`、萬用字元、`IdentityFile` 與多層 `ProxyJump` 跳板機）。
+  - 自動銜接系統 SSH Agent（Windows OpenSSH Agent 具名管線 / macOS 與 Linux `SSH_AUTH_SOCK`）與 TOFU 主機金鑰指紋驗證——資料庫絕不落地保存明文密碼。
+- **原生多伺服器架構**：
+  - 可彙整檢視全部伺服器流量，或一鍵切換單台伺服器深入排查。
+  - 所有時間戳一律正規化為 **UTC Unix 秒數整數**，跨時區多台伺服器的趨勢圖與時間篩選完全對齊。
+  - 內建確定性去重雜湊，斷線重連或輪轉邊界不重複寫入。
+- **請求來源歸因**：
+  - 區分人類瀏覽器、**AI 爬蟲**（`GPTBot`、`ClaudeBot`、`PerplexityBot`、`Bytespider` 等）、搜尋引擎、SEO 工具、CLI／函式庫與監控探針，並分離 `vhost` 與 `referer_host`。
+  - 支援 **離線 MaxMind MMDB**（GeoLite2 / DB-IP City + ASN），毫秒級完成國家、ASN／組織與網路類型（`ISP`／`Cloud`／`CDN`／`Private`）歸因；亦可選擇線上 API 後備或完全離線模式。
+- **單一純 Go 靜態執行檔**：`CGO_ENABLED=0`、內嵌純 Go SQLite（`modernc.org/sqlite`）與模組化前端（嚴格 CSP、零 `'unsafe-inline'`、免 Node.js）。
+
+---
+
+## 快速開始
+
+### 建置
+
+使用 [hoshi-build](https://github.com/Hoshivel/hoshi-build)：
+
+```sh
+hoshi test
+hoshi build
+```
+
+或標準 Go 指令：
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o hoshi-logs ./cmd/hoshi-logs
+```
+
+### 啟動本機介面
+
+```sh
+./hoshi-logs --open
+```
+
+預設僅綁定 `127.0.0.1:26830`：
+1. 切換至 **伺服器（Servers）** 分頁，點選 **從 `~/.ssh/config` 匯入** 或 **新增伺服器**。
+2. 點選 **測試 SSH**：首次連線會顯示伺服器 SHA-256 主機指紋供確認釘選（TOFU），連線成功後可直接點選自動偵測到的日誌路徑，或在來源設定中用遠端目錄瀏覽器選檔。
+3. 點選 **全部同步（Sync All）** 或對單台伺服器開啟 **即時監看（Live Tail）**。
+
+---
+
+## CLI 指令
+
+```sh
+# 啟動本機 Web 儀表板（預設子命令）
+hoshi-logs serve --listen 127.0.0.1:26830 --db ./data/hoshi-logs.db --open
+
+# 單次增量同步（全部或指定伺服器）
+hoshi-logs sync
+hoshi-logs sync --server tokyo-edge
+
+# 列出 ~/.ssh/config 中偵測到的主機
+hoshi-logs ssh-hosts
+
+# 匯入本機日誌或壓縮輪轉檔（.log / .gz / .bz2 / .xz）
+hoshi-logs import --file ./access.log.1.gz --server local-nginx --format auto
+
+# 測試內建或自訂格式（支援 Nginx $變數 與 Apache %格式）
+hoshi-logs test-pattern --engine custom \
+  --pattern '$host $remote_addr [$time_iso8601] "$request" $status $body_bytes_sent' \
+  --line 'blog.example.com 203.0.113.5 [2026-12-09T20:10:00Z] "GET / HTTP/2.0" 200 1024'
+```
+
+---
+
+## 授權
+
+以 [MIT License](LICENSE) 釋出。

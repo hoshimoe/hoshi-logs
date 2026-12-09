@@ -1,0 +1,873 @@
+// Package syncer orchestrates multi-server incremental log ingestion (SFTP, SSH exec/sudo,
+// local filesystem), rotated archive decompression (.gz/.bz2/.xz), periodic polling,
+// per-server live tailing, and Server-Sent Event notifications.
+package syncer
+
+import (
+	"bufio"
+	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hoshimoe/hoshi-logs/internal/geo"
+	"github.com/hoshimoe/hoshi-logs/internal/parser"
+	"github.com/hoshimoe/hoshi-logs/internal/sshconn"
+	"github.com/hoshimoe/hoshi-logs/internal/storage"
+	"github.com/ulikunitz/xz"
+)
+
+// Event is pushed to SSE subscribers when sync or tail state changes.
+type Event struct {
+	Type         string `json:"type"` // sync_started | sync_finished | tail_started | tail_stopped | tail_batch | server_status
+	ServerID     string `json:"server_id,omitempty"`
+	ServerName   string `json:"server_name,omitempty"`
+	SourceID     string `json:"source_id,omitempty"`
+	Status       string `json:"status,omitempty"`
+	RowsInserted int    `json:"rows_inserted,omitempty"`
+	BytesRead    int64  `json:"bytes_read,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Timestamp    int64  `json:"ts_unix"`
+}
+
+// Manager coordinates syncing, live tailing, polling, ephemeral credentials, and SSE fanout.
+type Manager struct {
+	store *storage.Store
+	geo   *geo.Resolver
+
+	// In-memory ephemeral credentials keyed by serverID (never written to DB).
+	credMu sync.RWMutex
+	creds  map[string]sshconn.Credentials
+
+	// Active sync guard per server so concurrent syncs don't overlap.
+	syncMu  sync.Mutex
+	syncing map[string]bool
+
+	// Active live tail cancellations per server.
+	tailMu sync.Mutex
+	tails  map[string]context.CancelFunc
+
+	// SSE subscribers.
+	subMu sync.Mutex
+	subs  map[int]chan Event
+	subID int
+
+	baseCtx context.Context
+}
+
+// New creates a new sync Manager.
+func New(ctx context.Context, store *storage.Store, geoResolver *geo.Resolver) *Manager {
+	return &Manager{
+		store:   store,
+		geo:     geoResolver,
+		creds:   map[string]sshconn.Credentials{},
+		syncing: map[string]bool{},
+		tails:   map[string]context.CancelFunc{},
+		subs:    map[int]chan Event{},
+		baseCtx: ctx,
+	}
+}
+
+// SetCredentials stores ephemeral SSH password/passphrase in RAM for serverID.
+func (m *Manager) SetCredentials(serverID string, c sshconn.Credentials) {
+	m.credMu.Lock()
+	defer m.credMu.Unlock()
+	if c.Password == "" && c.Passphrase == "" {
+		delete(m.creds, serverID)
+		return
+	}
+	m.creds[serverID] = c
+}
+
+// GetCredentials retrieves ephemeral credentials for serverID.
+func (m *Manager) GetCredentials(serverID string) sshconn.Credentials {
+	m.credMu.RLock()
+	defer m.credMu.RUnlock()
+	return m.creds[serverID]
+}
+
+// Subscribe registers an SSE event channel and returns an unsubscribe function.
+func (m *Manager) Subscribe() (<-chan Event, func()) {
+	ch := make(chan Event, 64)
+	m.subMu.Lock()
+	id := m.subID
+	m.subID++
+	m.subs[id] = ch
+	m.subMu.Unlock()
+	return ch, func() {
+		m.subMu.Lock()
+		delete(m.subs, id)
+		m.subMu.Unlock()
+	}
+}
+
+func (m *Manager) emit(ev Event) {
+	ev.Timestamp = time.Now().UTC().Unix()
+	m.subMu.Lock()
+	defer m.subMu.Unlock()
+	for _, ch := range m.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// DialOptions builds sshconn.DialOptions from stored AppSettings + ephemeral credentials.
+func (m *Manager) DialOptions(serverID string, override *sshconn.Credentials) sshconn.DialOptions {
+	settings, _ := m.store.GetSettings()
+	creds := m.GetCredentials(serverID)
+	if override != nil {
+		if override.Password != "" {
+			creds.Password = override.Password
+		}
+		if override.Passphrase != "" {
+			creds.Passphrase = override.Passphrase
+		}
+	}
+	return sshconn.DialOptions{
+		SSHConfigPath:  settings.SSHConfigPath,
+		KnownHostsPath: settings.KnownHostsPath,
+		Timeout:        15 * time.Second,
+		Creds:          creds,
+	}
+}
+
+// SyncAll runs incremental sync concurrently across all enabled servers.
+func (m *Manager) SyncAll(ctx context.Context, trigger string) []storage.SyncRun {
+	servers, err := m.store.ListServers()
+	if err != nil {
+		log.Printf("syncer: list servers: %v", err)
+		return nil
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var results []storage.SyncRun
+	for _, srv := range servers {
+		if !srv.Enabled {
+			continue
+		}
+		wg.Add(1)
+		go func(s storage.Server) {
+			defer wg.Done()
+			run := m.SyncServer(ctx, s.ID, trigger)
+			mu.Lock()
+			results = append(results, run)
+			mu.Unlock()
+		}(srv)
+	}
+	wg.Wait()
+	return results
+}
+
+// SyncServer performs incremental ingestion across all enabled log sources of serverID.
+func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) storage.SyncRun {
+	started := time.Now().UTC().Unix()
+	run := storage.SyncRun{
+		ServerID:  serverID,
+		Trigger:   trigger,
+		StartedAt: started,
+		Status:    "ok",
+	}
+
+	srv, err := m.store.GetServer(serverID)
+	if err != nil {
+		run.Status = "error"
+		run.Error = err.Error()
+		run.FinishedAt = time.Now().UTC().Unix()
+		return run
+	}
+	run.ServerName = srv.Name
+
+	m.syncMu.Lock()
+	if m.syncing[serverID] {
+		m.syncMu.Unlock()
+		run.Status = "error"
+		run.Error = "sync already in progress for this server"
+		run.FinishedAt = time.Now().UTC().Unix()
+		return run
+	}
+	m.syncing[serverID] = true
+	m.syncMu.Unlock()
+	defer func() {
+		m.syncMu.Lock()
+		delete(m.syncing, serverID)
+		m.syncMu.Unlock()
+	}()
+
+	_ = m.store.UpdateServerStatus(serverID, "syncing", "", 0)
+	m.emit(Event{Type: "sync_started", ServerID: srv.ID, ServerName: srv.Name, Status: "syncing"})
+
+	// Open transport (SSH or Local)
+	var logFS sshconn.LogFS
+	var sshConn *sshconn.Connection
+	if srv.Transport == storage.TransportLocal {
+		logFS = sshconn.NewLocalFS()
+	} else {
+		sshConn, err = sshconn.Dial(ctx, srv, m.DialOptions(srv.ID, nil))
+		if err != nil {
+			return m.finishSyncError(srv, run, err)
+		}
+		defer sshConn.Close()
+		logFS, err = sshConn.OpenLogFS(srv.ReadMode, srv.UseSudo)
+		if err != nil {
+			return m.finishSyncError(srv, run, err)
+		}
+		defer logFS.Close()
+	}
+
+	var firstErr error
+	for _, src := range srv.Sources {
+		if !src.Enabled {
+			continue
+		}
+		if ctx.Err() != nil {
+			firstErr = ctx.Err()
+			break
+		}
+		sFiles, sBytes, sParsed, sSkipped, sInserted, err := m.syncSource(ctx, srv, src, logFS, sshConn)
+		run.FilesScanned += sFiles
+		run.BytesRead += sBytes
+		run.LinesParsed += sParsed
+		run.LinesSkipped += sSkipped
+		run.RowsInserted += sInserted
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	run.FinishedAt = time.Now().UTC().Unix()
+	if firstErr != nil {
+		run.Status = "error"
+		run.Error = firstErr.Error()
+		_ = m.store.UpdateServerStatus(srv.ID, "error", firstErr.Error(), run.FinishedAt)
+	} else {
+		status := "ok"
+		if m.IsTailing(srv.ID) {
+			status = "tailing"
+		}
+		_ = m.store.UpdateServerStatus(srv.ID, status, "", run.FinishedAt)
+	}
+	_, _ = m.store.RecordSyncRun(run)
+
+	if run.RowsInserted > 0 && m.geo != nil {
+		m.geo.Trigger()
+	}
+	m.emit(Event{
+		Type:         "sync_finished",
+		ServerID:     srv.ID,
+		ServerName:   srv.Name,
+		Status:       run.Status,
+		RowsInserted: run.RowsInserted,
+		BytesRead:    run.BytesRead,
+		Error:        run.Error,
+	})
+	return run
+}
+
+func (m *Manager) finishSyncError(srv storage.Server, run storage.SyncRun, err error) storage.SyncRun {
+	run.Status = "error"
+	run.Error = err.Error()
+	run.FinishedAt = time.Now().UTC().Unix()
+	_ = m.store.UpdateServerStatus(srv.ID, "error", err.Error(), run.FinishedAt)
+	_, _ = m.store.RecordSyncRun(run)
+	m.emit(Event{
+		Type:       "sync_finished",
+		ServerID:   srv.ID,
+		ServerName: srv.Name,
+		Status:     "error",
+		Error:      err.Error(),
+	})
+	return run
+}
+
+func (m *Manager) syncSource(
+	ctx context.Context,
+	srv storage.Server,
+	src storage.LogSource,
+	fs sshconn.LogFS,
+	sshConn *sshconn.Connection,
+) (filesScanned int, bytesRead int64, linesParsed, linesSkipped, rowsInserted int, err error) {
+	p, err := parser.New(src.Format)
+	if err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("source %q parser: %w", src.Name, err)
+	}
+
+	activeFS := fs
+	meta, err := activeFS.Stat(src.Path)
+	// Auto-fallback from SFTP to SSH exec on permission denied (e.g. /var/log/nginx owned by root:adm)
+	if err != nil && sshConn != nil && srv.ReadMode == storage.ReadModeAuto && activeFS.Mode() == "sftp" && sshconn.IsPermissionError(err) {
+		execFS := sshconn.NewExecFS(sshConn.Client, srv.UseSudo)
+		if m2, err2 := execFS.Stat(src.Path); err2 == nil {
+			activeFS = execFS
+			meta = m2
+			err = nil
+		}
+	}
+	if err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("source %q stat %s: %w", src.Name, src.Path, err)
+	}
+
+	var targets []sshconn.FileMeta
+	if meta.IsDir {
+		entries, err := activeFS.ListDir(src.Path)
+		if err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("source %q list %s: %w", src.Name, src.Path, err)
+		}
+		for _, e := range entries {
+			if e.IsDir {
+				continue
+			}
+			if src.GlobPattern != "" {
+				ok, matchErr := matchBasename(src.GlobPattern, e.Name)
+				if matchErr != nil || !ok {
+					continue
+				}
+			}
+			targets = append(targets, e)
+		}
+		// Process older/compressed rotated logs first, active log last
+		sort.Slice(targets, func(i, j int) bool {
+			return targets[i].MTimeUnix < targets[j].MTimeUnix
+		})
+	} else {
+		targets = []sshconn.FileMeta{meta}
+	}
+
+	var firstErr error
+	for _, tf := range targets {
+		if ctx.Err() != nil {
+			return filesScanned, bytesRead, linesParsed, linesSkipped, rowsInserted, ctx.Err()
+		}
+		filesScanned++
+		b, lp, ls, ri, ferr := m.syncFile(ctx, srv, src, tf, activeFS, sshConn, p)
+		bytesRead += b
+		linesParsed += lp
+		linesSkipped += ls
+		rowsInserted += ri
+		if ferr != nil && firstErr == nil {
+			firstErr = ferr
+		}
+	}
+	return filesScanned, bytesRead, linesParsed, linesSkipped, rowsInserted, firstErr
+}
+
+func (m *Manager) syncFile(
+	ctx context.Context,
+	srv storage.Server,
+	src storage.LogSource,
+	tf sshconn.FileMeta,
+	fs sshconn.LogFS,
+	sshConn *sshconn.Connection,
+	p parser.Parser,
+) (bytesRead int64, linesParsed, linesSkipped, rowsInserted int, err error) {
+	prev, hasPrev, err := m.store.GetCursor(srv.ID, src.ID, tf.Path)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+
+	// Compressed rotated archive (.gz / .bz2 / .xz)
+	if compKind := compressedExt(tf.Path); compKind != "" {
+		if !src.ReadCompressed {
+			return 0, 0, 0, 0, nil
+		}
+		if hasPrev && prev.Completed && prev.Size == tf.Size && (tf.Inode == 0 || prev.Inode == tf.Inode) {
+			return 0, 0, 0, 0, nil
+		}
+		rc, err := openWithFallback(fs, sshConn, srv, tf.Path, 0)
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("open archive %s: %w", tf.Path, err)
+		}
+		defer rc.Close()
+
+		decomp, err := wrapDecompressor(rc, compKind)
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("decompress %s: %w", tf.Path, err)
+		}
+		defer decomp.Close()
+
+		_, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, 0, decomp, p)
+		if err != nil {
+			return tf.Size, lp, ls, ri, err
+		}
+		_ = m.store.UpsertCursor(storage.FileCursor{
+			ServerID:   srv.ID,
+			SourceID:   src.ID,
+			RemotePath: tf.Path,
+			Inode:      tf.Inode,
+			Size:       tf.Size,
+			Offset:     tf.Size,
+			MTimeUnix:  tf.MTimeUnix,
+			Completed:  true,
+		})
+		return tf.Size, lp, ls, ri, nil
+	}
+
+	// Plain active/rotated file: read leading fingerprint to detect rotation/copytruncate
+	fp, err := readHeadWithFallback(fs, sshConn, srv, tf.Path, storage.FingerprintSize)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("read head %s: %w", tf.Path, err)
+	}
+
+	var startOffset int64
+	switch {
+	case !hasPrev:
+		startOffset = 0
+	case tf.Inode != 0 && prev.Inode != 0 && prev.Inode != tf.Inode:
+		startOffset = 0 // inode changed (logrotate)
+	case tf.Size < prev.Offset:
+		startOffset = 0 // truncated (copytruncate)
+	case len(prev.Fingerprint) > 0 && !bytes.Equal(prev.Fingerprint, fp):
+		startOffset = 0 // head rewritten / inode reused
+	default:
+		startOffset = prev.Offset
+	}
+
+	if startOffset >= tf.Size {
+		if !hasPrev || prev.MTimeUnix != tf.MTimeUnix || prev.Size != tf.Size || !bytes.Equal(prev.Fingerprint, fp) {
+			_ = m.store.UpsertCursor(storage.FileCursor{
+				ServerID:    srv.ID,
+				SourceID:    src.ID,
+				RemotePath:  tf.Path,
+				Inode:       tf.Inode,
+				Size:        tf.Size,
+				Offset:      startOffset,
+				MTimeUnix:   tf.MTimeUnix,
+				Fingerprint: fp,
+			})
+		}
+		return 0, 0, 0, 0, nil
+	}
+
+	rc, err := openWithFallback(fs, sshConn, srv, tf.Path, startOffset)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("open %s at %d: %w", tf.Path, startOffset, err)
+	}
+	defer rc.Close()
+
+	consumed, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, startOffset, rc, p)
+	if err != nil && consumed == 0 {
+		return 0, lp, ls, ri, err
+	}
+
+	newOffset := startOffset + consumed
+	_ = m.store.UpsertCursor(storage.FileCursor{
+		ServerID:    srv.ID,
+		SourceID:    src.ID,
+		RemotePath:  tf.Path,
+		Inode:       tf.Inode,
+		Size:        tf.Size,
+		Offset:      newOffset,
+		MTimeUnix:   tf.MTimeUnix,
+		Fingerprint: fp,
+	})
+	return consumed, lp, ls, ri, err
+}
+
+func openWithFallback(fs sshconn.LogFS, sshConn *sshconn.Connection, srv storage.Server, remotePath string, offset int64) (io.ReadCloser, error) {
+	rc, err := fs.OpenRange(remotePath, offset)
+	if err != nil && sshConn != nil && srv.ReadMode == storage.ReadModeAuto && fs.Mode() == "sftp" && sshconn.IsPermissionError(err) {
+		return sshconn.NewExecFS(sshConn.Client, srv.UseSudo).OpenRange(remotePath, offset)
+	}
+	return rc, err
+}
+
+func readHeadWithFallback(fs sshconn.LogFS, sshConn *sshconn.Connection, srv storage.Server, remotePath string, n int) ([]byte, error) {
+	fp, err := fs.ReadHead(remotePath, n)
+	if err != nil && sshConn != nil && srv.ReadMode == storage.ReadModeAuto && fs.Mode() == "sftp" && sshconn.IsPermissionError(err) {
+		return sshconn.NewExecFS(sshConn.Client, srv.UseSudo).ReadHead(remotePath, n)
+	}
+	return fp, err
+}
+
+// consumeStream parses complete newline-terminated lines from r and inserts them in batches.
+// Only bytes belonging to complete lines (ending with '\n') are counted toward consumed so a
+// half-written trailing log line is cleanly picked up on the next sync.
+func (m *Manager) consumeStream(
+	ctx context.Context,
+	serverID, sourceID, remotePath string,
+	baseOffset int64,
+	r io.Reader,
+	p parser.Parser,
+) (consumed int64, linesParsed, linesSkipped, rowsInserted int, err error) {
+	reader := bufio.NewReaderSize(r, 256*1024)
+	const batchSize = 1000
+	batch := make([]storage.IngestRecord, 0, batchSize)
+
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		ins, ferr := m.store.InsertBatch(serverID, sourceID, batch)
+		rowsInserted += ins
+		batch = batch[:0]
+		return ferr
+	}
+
+	for {
+		if ctx.Err() != nil {
+			_ = flush()
+			return consumed, linesParsed, linesSkipped, rowsInserted, ctx.Err()
+		}
+		line, rerr := reader.ReadString('\n')
+		if len(line) > 0 {
+			hasNewline := strings.HasSuffix(line, "\n")
+			if !hasNewline && errors.Is(rerr, io.EOF) {
+				// Complete at EOF if compressed or flushed? For active plain files, stop before partial line
+				// unless the file ends cleanly; check if it parses first (e.g., archive/final line without \n).
+				trimmed := strings.TrimRight(line, "\r\n")
+				if trimmed != "" {
+					if entry, perr := p.Parse(trimmed); perr == nil {
+						lineOff := baseOffset + consumed
+						consumed += int64(len(line))
+						linesParsed++
+						batch = append(batch, storage.IngestRecord{
+							Entry:      entry,
+							RemotePath: remotePath,
+							LineOffset: lineOff,
+							RawLine:    trimmed,
+						})
+					}
+				}
+				break
+			}
+			lineOff := baseOffset + consumed
+			consumed += int64(len(line))
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed != "" {
+				entry, perr := p.Parse(trimmed)
+				if perr != nil {
+					linesSkipped++
+				} else {
+					linesParsed++
+					batch = append(batch, storage.IngestRecord{
+						Entry:      entry,
+						RemotePath: remotePath,
+						LineOffset: lineOff,
+						RawLine:    trimmed,
+					})
+					if len(batch) >= batchSize {
+						if ferr := flush(); ferr != nil {
+							return consumed, linesParsed, linesSkipped, rowsInserted, ferr
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			_ = flush()
+			return consumed, linesParsed, linesSkipped, rowsInserted, rerr
+		}
+	}
+
+	if ferr := flush(); ferr != nil {
+		return consumed, linesParsed, linesSkipped, rowsInserted, ferr
+	}
+	return consumed, linesParsed, linesSkipped, rowsInserted, nil
+}
+
+// --- Live Tail ---
+
+func (m *Manager) IsTailing(serverID string) bool {
+	m.tailMu.Lock()
+	defer m.tailMu.Unlock()
+	_, ok := m.tails[serverID]
+	return ok
+}
+
+func (m *Manager) TailingServers() []string {
+	m.tailMu.Lock()
+	defer m.tailMu.Unlock()
+	out := make([]string, 0, len(m.tails))
+	for id := range m.tails {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// StartTail starts live streaming of all enabled file sources on serverID.
+func (m *Manager) StartTail(serverID string) error {
+	srv, err := m.store.GetServer(serverID)
+	if err != nil {
+		return err
+	}
+
+	m.tailMu.Lock()
+	if _, exists := m.tails[serverID]; exists {
+		m.tailMu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(m.baseCtx)
+	m.tails[serverID] = cancel
+	m.tailMu.Unlock()
+
+	_ = m.store.UpdateServerStatus(serverID, "tailing", "", 0)
+	m.emit(Event{Type: "tail_started", ServerID: srv.ID, ServerName: srv.Name, Status: "tailing"})
+
+	go m.runTailLoop(ctx, srv)
+	return nil
+}
+
+// StopTail cancels live streaming for serverID.
+func (m *Manager) StopTail(serverID string) {
+	m.tailMu.Lock()
+	cancel, ok := m.tails[serverID]
+	if ok {
+		delete(m.tails, serverID)
+	}
+	m.tailMu.Unlock()
+	if ok {
+		cancel()
+		_ = m.store.UpdateServerStatus(serverID, "idle", "", 0)
+		m.emit(Event{Type: "tail_stopped", ServerID: serverID, Status: "idle"})
+	}
+}
+
+// StopAllTails cancels all active live tail sessions.
+func (m *Manager) StopAllTails() {
+	m.tailMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(m.tails))
+	for id, c := range m.tails {
+		cancels = append(cancels, c)
+		delete(m.tails, id)
+	}
+	m.tailMu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+}
+
+func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
+	defer func() {
+		m.tailMu.Lock()
+		delete(m.tails, srv.ID)
+		m.tailMu.Unlock()
+		if ctx.Err() == nil {
+			_ = m.store.UpdateServerStatus(srv.ID, "idle", "", 0)
+		}
+		m.emit(Event{Type: "tail_stopped", ServerID: srv.ID, ServerName: srv.Name, Status: "idle"})
+	}()
+
+	// Local or SFTP-only servers use fast 2-second incremental polling for live tail.
+	if srv.Transport == storage.TransportLocal || srv.ReadMode == storage.ReadModeSFTP {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			m.SyncServer(ctx, srv.ID, "tail")
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}
+
+	// SSH servers: first do an incremental sync to catch up cleanly, then open live tail -F streams
+	// for plain file sources with automatic reconnect backoff.
+	backoff := 2 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		m.SyncServer(ctx, srv.ID, "tail")
+		if ctx.Err() != nil {
+			return
+		}
+		conn, err := sshconn.Dial(ctx, srv, m.DialOptions(srv.ID, nil))
+		if err != nil {
+			_ = m.store.UpdateServerStatus(srv.ID, "error", "live tail reconnect: "+err.Error(), 0)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+				if backoff < 30*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+		}
+		backoff = 2 * time.Second
+		_ = m.store.UpdateServerStatus(srv.ID, "tailing", "", 0)
+
+		var wg sync.WaitGroup
+		for _, src := range srv.Sources {
+			if !src.Enabled || compressedExt(src.Path) != "" {
+				continue
+			}
+			p, err := parser.New(src.Format)
+			if err != nil {
+				continue
+			}
+			// Determine file start offset from saved cursor
+			var startOff int64
+			if cur, ok, err := m.store.GetCursor(srv.ID, src.ID, src.Path); err == nil && ok {
+				startOff = cur.Offset
+			}
+			wg.Add(1)
+			go func(s storage.LogSource, pr parser.Parser, off int64) {
+				defer wg.Done()
+				_ = sshconn.TailStream(ctx, conn.Client, srv.UseSudo, s.Path, off, func(line string, lineOffset int64) error {
+					entry, perr := pr.Parse(line)
+					if perr != nil {
+						return nil
+					}
+					ins, ierr := m.store.InsertBatch(srv.ID, s.ID, []storage.IngestRecord{{
+						Entry:      entry,
+						RemotePath: s.Path,
+						LineOffset: lineOffset,
+						RawLine:    line,
+					}})
+					if ierr == nil && ins > 0 {
+						_ = m.store.UpsertCursor(storage.FileCursor{
+							ServerID:   srv.ID,
+							SourceID:   s.ID,
+							RemotePath: s.Path,
+							Offset:     lineOffset + int64(len(line)) + 1,
+							Size:       lineOffset + int64(len(line)) + 1,
+						})
+						if m.geo != nil {
+							m.geo.Trigger()
+						}
+						m.emit(Event{
+							Type:         "tail_batch",
+							ServerID:     srv.ID,
+							ServerName:   srv.Name,
+							SourceID:     s.ID,
+							RowsInserted: ins,
+						})
+					}
+					return nil
+				})
+			}(src, p, startOff)
+		}
+		wg.Wait()
+		_ = conn.Close()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+	}
+}
+
+// RunScheduler runs background periodic polling (for servers with PollIntervalSec > 0)
+// and daily retention cleanup.
+func (m *Manager) RunScheduler(ctx context.Context) {
+	// Start auto-tail servers and optional auto-sync on boot.
+	if settings, err := m.store.GetSettings(); err == nil && settings.AutoSyncOnStart {
+		go m.SyncAll(ctx, "startup")
+	}
+	if servers, err := m.store.ListServers(); err == nil {
+		for _, srv := range servers {
+			if srv.Enabled && srv.LiveTail {
+				_ = m.StartTail(srv.ID)
+			}
+		}
+	}
+
+	pollTick := time.NewTicker(10 * time.Second)
+	pruneTick := time.NewTicker(6 * time.Hour)
+	defer pollTick.Stop()
+	defer pruneTick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			m.StopAllTails()
+			return
+		case <-pollTick.C:
+			servers, err := m.store.ListServers()
+			if err != nil {
+				continue
+			}
+			now := time.Now().UTC().Unix()
+			for _, srv := range servers {
+				if !srv.Enabled || srv.PollIntervalSec <= 0 || m.IsTailing(srv.ID) {
+					continue
+				}
+				if now-srv.LastSyncAt >= int64(srv.PollIntervalSec) {
+					go m.SyncServer(ctx, srv.ID, "poll")
+				}
+			}
+		case <-pruneTick.C:
+			if settings, err := m.store.GetSettings(); err == nil && settings.RetentionDays > 0 {
+				if deleted, err := m.store.PruneOldRequests(settings.RetentionDays); err == nil && deleted > 0 {
+					log.Printf("syncer: pruned %d requests older than %d days", deleted, settings.RetentionDays)
+				}
+			}
+		}
+	}
+}
+
+// --- Compression & Glob helpers ---
+
+func compressedExt(p string) string {
+	lower := strings.ToLower(p)
+	switch {
+	case strings.HasSuffix(lower, ".gz"):
+		return ".gz"
+	case strings.HasSuffix(lower, ".bz2"):
+		return ".bz2"
+	case strings.HasSuffix(lower, ".xz"):
+		return ".xz"
+	default:
+		return ""
+	}
+}
+
+type nopCloser struct{ io.Reader }
+
+func (nopCloser) Close() error { return nil }
+
+func wrapDecompressor(r io.Reader, ext string) (io.ReadCloser, error) {
+	switch ext {
+	case ".gz":
+		return gzip.NewReader(r)
+	case ".bz2":
+		return nopCloser{bzip2.NewReader(r)}, nil
+	case ".xz":
+		xr, err := xz.NewReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return nopCloser{xr}, nil
+	default:
+		return nil, fmt.Errorf("unsupported compression %q", ext)
+	}
+}
+
+func matchBasename(pattern, name string) (bool, error) {
+	// Support comma-separated patterns like "access*.log*,*.access.log*"
+	for _, pat := range strings.Split(pattern, ",") {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		ok, err := path.Match(pat, name)
+		if err != nil {
+			ok, err = filepath.Match(pat, name)
+		}
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
