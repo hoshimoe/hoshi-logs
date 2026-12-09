@@ -1,6 +1,6 @@
 # Binaries
-hoshi-logs
-hoshi-logs.exe
+/hoshi-logs
+/hoshi-logs.exe
 /dist/
 /build/
 
