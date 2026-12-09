@@ -115,4 +115,4 @@ For instant, 100% offline country + ASN + Cloud/CDN/ISP attribution, download Ma
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE). Bundled **Cormorant Garamond** italic Latin subset is licensed under the SIL Open Font License 1.1 (`internal/web/assets/fonts/OFL-CormorantGaramond.txt`).

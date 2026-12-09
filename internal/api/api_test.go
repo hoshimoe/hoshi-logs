@@ -126,3 +126,48 @@ func TestServerCRUD_LocalSync_AndParserTest(t *testing.T) {
 		t.Fatalf("parser test unexpected: %d %s", recPT.Code, recPT.Body.String())
 	}
 }
+
+func TestGeoAndCountryDetailEndpoints(t *testing.T) {
+	h, st, dir := setupTestAPI(t)
+
+	logFile := filepath.Join(dir, "geo.log")
+	_ = os.WriteFile(logFile, []byte(
+		`203.0.113.10 - - [10/Dec/2026:05:10:00 +0000] "GET /tokyo HTTP/2.0" 200 400 "-" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1"`+"\n"+
+			`203.0.113.20 - - [10/Dec/2026:05:11:00 +0000] "GET /osaka HTTP/2.0" 200 200 "-" "GPTBot/1.2"`+"\n",
+	), 0644)
+
+	srv, err := st.CreateServer(storage.Server{
+		Name: "edge-jp", Transport: storage.TransportLocal, Enabled: true,
+		Sources: []storage.LogSource{{Name: "geo", Path: logFile, Enabled: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recSync := httptest.NewRecorder()
+	h.ServeHTTP(recSync, httptest.NewRequest(http.MethodPost, "/api/servers/"+srv.ID+"/sync", nil))
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("sync = %d", recSync.Code)
+	}
+
+	_ = st.UpsertIPIntel(geo.Intel{IP: "203.0.113.10", CountryCode: "JP", Country: "Japan", Region: "Tokyo", City: "Tokyo", Lat: 35.68, Lon: 139.69, ASN: 2516, Org: "KDDI", NetworkType: "isp", Status: "ok"})
+	_ = st.UpsertIPIntel(geo.Intel{IP: "203.0.113.20", CountryCode: "JP", Country: "Japan", Region: "Osaka", City: "Osaka", Lat: 34.69, Lon: 135.50, ASN: 8075, Org: "Microsoft Azure", NetworkType: "cloud", Status: "ok"})
+
+	recGeo := httptest.NewRecorder()
+	h.ServeHTTP(recGeo, httptest.NewRequest(http.MethodGet, "/api/geo?range=all", nil))
+	if recGeo.Code != http.StatusOK || !strings.Contains(recGeo.Body.String(), `"Tokyo"`) {
+		t.Fatalf("/api/geo unexpected: %d %s", recGeo.Code, recGeo.Body.String())
+	}
+
+	recDet := httptest.NewRecorder()
+	h.ServeHTTP(recDet, httptest.NewRequest(http.MethodGet, "/api/geo/detail?range=all&country=JP", nil))
+	if recDet.Code != http.StatusOK {
+		t.Fatalf("/api/geo/detail = %d: %s", recDet.Code, recDet.Body.String())
+	}
+	var detail storage.GeoDetailResult
+	if err := json.Unmarshal(recDet.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.CountryCode != "JP" || detail.TotalRequests != 2 || len(detail.Cities) != 2 {
+		t.Fatalf("unexpected country detail: %+v", detail)
+	}
+}

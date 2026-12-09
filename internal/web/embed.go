@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-//go:embed assets/*
+//go:embed assets
 var assetFiles embed.FS
 
 // Handler returns an http.Handler serving the embedded dashboard UI.

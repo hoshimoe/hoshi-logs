@@ -46,6 +46,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/requests", s.handleRequests)
 	mux.HandleFunc("GET /api/geo", s.handleGeo)
+	mux.HandleFunc("GET /api/geo/detail", s.handleGeoDetail)
 	mux.HandleFunc("GET /api/events/stream", s.handleEventsStream)
 
 	mux.HandleFunc("GET /api/servers", s.handleListServers)
@@ -155,14 +156,35 @@ func (s *Server) handleGeo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	cities, err := s.store.GeoCities(f, 80)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var total int64
 	for _, c := range countries {
 		total += c.Count
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"countries": countries,
+		"cities":    cities,
 		"total":     total,
 	})
+}
+
+func (s *Server) handleGeoDetail(w http.ResponseWriter, r *http.Request) {
+	f := parseFilter(r)
+	cc := strings.TrimSpace(r.URL.Query().Get("country"))
+	if cc == "" {
+		writeError(w, http.StatusBadRequest, "country query parameter is required")
+		return
+	}
+	detail, err := s.store.GeoCountryDetail(f, cc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {

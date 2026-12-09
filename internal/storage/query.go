@@ -147,7 +147,7 @@ type StatsResult struct {
 	TopOrgs         []CountItem       `json:"top_orgs"`
 }
 
-// GeoCountItem aggregates requests per country for world map rendering.
+// GeoCountItem aggregates requests per country for the interactive 3D globe.
 type GeoCountItem struct {
 	CountryCode string  `json:"country_code"`
 	Country     string  `json:"country"`
@@ -155,6 +155,38 @@ type GeoCountItem struct {
 	Lon         float64 `json:"lon"`
 	Count       int64   `json:"count"`
 	UniqueIPs   int64   `json:"unique_ips"`
+	Bytes       int64   `json:"bytes"`
+	ErrorCount  int64   `json:"error_count"`
+	BotCount    int64   `json:"bot_count"`
+}
+
+// CityCountItem aggregates requests per resolved city/region for 3D globe pins and drill-down.
+type CityCountItem struct {
+	CountryCode string  `json:"country_code"`
+	Country     string  `json:"country"`
+	Region      string  `json:"region"`
+	City        string  `json:"city"`
+	Lat         float64 `json:"lat"`
+	Lon         float64 `json:"lon"`
+	Count       int64   `json:"count"`
+	UniqueIPs   int64   `json:"unique_ips"`
+}
+
+// GeoDetailResult holds full distribution breakdown for a single selected country on the 3D globe.
+type GeoDetailResult struct {
+	CountryCode    string            `json:"country_code"`
+	Country        string            `json:"country"`
+	TotalRequests  int64             `json:"total_requests"`
+	UniqueIPs      int64             `json:"unique_ips"`
+	TotalBytes     int64             `json:"total_bytes"`
+	ErrorCount     int64             `json:"error_count"`
+	BotCount       int64             `json:"bot_count"`
+	Cities         []CityCountItem   `json:"cities"`
+	ByServer       []ServerCountItem `json:"by_server"`
+	TopClientTypes []CountItem       `json:"top_client_types"`
+	TopOrgs        []CountItem       `json:"top_orgs"`
+	TopPaths       []CountItem       `json:"top_paths"`
+	TopIPs         []IPCountItem     `json:"top_ips"`
 }
 
 // --- IP Intel (implements geo.Store) ---
@@ -663,12 +695,17 @@ func combineWhere(where, extra string) string {
 	return where + " AND " + extra
 }
 
-// GeoAggregate returns per-country counts and coordinates for the world map.
+// GeoAggregate returns per-country counts, bandwidth, bot/error shares, and coordinates for the 3D globe.
 func (s *Store) GeoAggregate(f QueryFilter) ([]GeoCountItem, error) {
 	_, where, args := buildWhere(f)
 	clause := combineWhere(where, "g.status = 'ok' AND g.country_code <> ''")
 	rows, err := s.db.Query(`
-		SELECT g.country_code, MAX(g.country), AVG(g.lat), AVG(g.lon), COUNT(*) AS c, COUNT(DISTINCT r.ip)
+		SELECT g.country_code, MAX(g.country), AVG(g.lat), AVG(g.lon),
+		       COUNT(*) AS c,
+		       COUNT(DISTINCT r.ip),
+		       COALESCE(SUM(r.body_bytes), 0),
+		       SUM(CASE WHEN r.status >= 400 THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN r.client_type != 'human' AND r.client_type != 'empty' THEN 1 ELSE 0 END)
 		FROM requests r
 		JOIN ip_intel g ON r.ip = g.ip`+clause+`
 		GROUP BY g.country_code
@@ -680,10 +717,87 @@ func (s *Store) GeoAggregate(f QueryFilter) ([]GeoCountItem, error) {
 	out := []GeoCountItem{}
 	for rows.Next() {
 		var it GeoCountItem
-		if err := rows.Scan(&it.CountryCode, &it.Country, &it.Lat, &it.Lon, &it.Count, &it.UniqueIPs); err != nil {
+		if err := rows.Scan(&it.CountryCode, &it.Country, &it.Lat, &it.Lon, &it.Count, &it.UniqueIPs, &it.Bytes, &it.ErrorCount, &it.BotCount); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// GeoCities returns top resolved cities/regions with coordinates for fine-grained 3D globe beacons.
+func (s *Store) GeoCities(f QueryFilter, limit int) ([]CityCountItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	_, where, args := buildWhere(f)
+	clause := combineWhere(where, "g.status = 'ok' AND g.country_code <> ''")
+	qArgs := append(append([]any{}, args...), limit)
+	rows, err := s.db.Query(`
+		SELECT g.country_code, MAX(g.country), COALESCE(g.region, ''), COALESCE(g.city, ''),
+		       AVG(g.lat), AVG(g.lon), COUNT(*) AS c, COUNT(DISTINCT r.ip)
+		FROM requests r
+		JOIN ip_intel g ON r.ip = g.ip`+clause+`
+		GROUP BY g.country_code, g.region, g.city
+		ORDER BY c DESC
+		LIMIT ?`, qArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CityCountItem{}
+	for rows.Next() {
+		var it CityCountItem
+		if err := rows.Scan(&it.CountryCode, &it.Country, &it.Region, &it.City, &it.Lat, &it.Lon, &it.Count, &it.UniqueIPs); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// GeoCountryDetail returns full distribution breakdown for a specific country code.
+func (s *Store) GeoCountryDetail(f QueryFilter, countryCode string) (*GeoDetailResult, error) {
+	cc := strings.ToUpper(strings.TrimSpace(countryCode))
+	if cc == "" {
+		return nil, fmt.Errorf("country code is required")
+	}
+	f.CountryCode = cc
+	stats, err := s.Stats(f)
+	if err != nil {
+		return nil, err
+	}
+	cities, err := s.GeoCities(f, 20)
+	if err != nil {
+		return nil, err
+	}
+	countryName := cc
+	if len(cities) > 0 && cities[0].Country != "" {
+		countryName = cities[0].Country
+	} else if len(stats.TopCountries) > 0 && stats.TopCountries[0].Name != "" {
+		countryName = stats.TopCountries[0].Name
+	}
+	topIPs := stats.TopIPs
+	if len(topIPs) > 10 {
+		topIPs = topIPs[:10]
+	}
+	topPaths := stats.TopPaths
+	if len(topPaths) > 10 {
+		topPaths = topPaths[:10]
+	}
+	return &GeoDetailResult{
+		CountryCode:    cc,
+		Country:        countryName,
+		TotalRequests:  stats.TotalRequests,
+		UniqueIPs:      stats.UniqueIPs,
+		TotalBytes:     stats.TotalBytes,
+		ErrorCount:     stats.ErrorCount,
+		BotCount:       stats.BotCount,
+		Cities:         cities,
+		ByServer:       stats.ByServer,
+		TopClientTypes: stats.TopClientTypes,
+		TopOrgs:        stats.TopOrgs,
+		TopPaths:       topPaths,
+		TopIPs:         topIPs,
+	}, nil
 }

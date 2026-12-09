@@ -1,19 +1,33 @@
 (() => {
-  const { escapeHtml, fmtNum, fmtBytes, fmtShortTime, fmtTime, countryFlag } = window.API;
+  const { escapeHtml, fmtNum, fmtBytes, fmtShortTime, fmtTime } = window.API;
 
   const CLIENT_COLORS = {
-    human: '#4456b5',
-    ai_bot: '#b88427',
-    search_bot: '#2a855a',
-    seo_bot: '#8a56c2',
-    cli: '#0e8599',
-    monitor: '#5b718c',
-    bot: '#c64336',
-    empty: '#9aa5c2',
+    human: '#6f85e8',
+    ai_bot: '#d9a44c',
+    search_bot: '#43a87b',
+    seo_bot: '#a87ce8',
+    cli: '#3b9eb3',
+    monitor: '#7e8fa6',
+    bot: '#cf5e52',
+    empty: '#868d9e',
   };
 
   function emptyState(el) {
     el.innerHTML = `<div class="muted small">${escapeHtml(window.I18N.t('empty.noData'))}</div>`;
+  }
+
+  // Build a smooth monotone-like SVG cubic path through points
+  function smoothPath(pts) {
+    if (pts.length === 0) return '';
+    if (pts.length === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const midX = ((p0.x + p1.x) / 2).toFixed(1);
+      d += ` C${midX},${p0.y.toFixed(1)} ${midX},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+    }
+    return d;
   }
 
   function renderTimeline(host, series, bucketSec) {
@@ -23,78 +37,126 @@
       return;
     }
 
-    const W = 920;
-    const H = 220;
-    const padL = 46;
-    const padR = 14;
-    const padT = 16;
+    const W = 960;
+    const H = 225;
+    const padL = 44;
+    const padR = 18;
+    const padT = 18;
     const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
+    const baseY = padT + plotH;
 
     const maxVal = Math.max(1, ...series.map((d) => d.count));
-    const step = plotW / Math.max(1, series.length);
-    const barW = Math.max(2, Math.min(24, step * 0.72));
+    const n = series.length;
 
+    const xOf = (idx) => (n === 1 ? padL + plotW / 2 : padL + (idx / (n - 1)) * plotW);
+    const yOf = (v) => padT + plotH - (v / maxVal) * plotH;
+
+    // Deduplicated clean integer Y-axis ticks
     let grid = '';
     const tickCount = Math.min(4, maxVal);
     for (let i = 0; i <= tickCount; i++) {
       const val = Math.round((maxVal * (tickCount - i)) / tickCount);
-      const y = padT + plotH - (val / maxVal) * plotH;
-      grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3" stroke-width="1"/>`;
-      grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--text-muted)">${fmtNum(val)}</text>`;
+      const y = yOf(val);
+      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-dasharray="2,4" stroke-width="1"/>`;
+      grid += `<text x="${padL - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">${fmtNum(val)}</text>`;
     }
 
-    let bars = '';
-    let labels = '';
-    const labelEvery = Math.max(1, Math.ceil(series.length / 8));
+    const totalPts = series.map((pt, i) => ({ x: xOf(i), y: yOf(pt.count) }));
+    const botPts = series.map((pt, i) => ({ x: xOf(i), y: yOf(pt.bot_count) }));
+    const errPts = series.map((pt, i) => ({ x: xOf(i), y: yOf(pt.error_count) }));
 
+    const totalLine = smoothPath(totalPts);
+    const botLine = smoothPath(botPts);
+    const totalArea = n > 1
+      ? `${totalLine} L${totalPts[n - 1].x.toFixed(1)},${baseY} L${totalPts[0].x.toFixed(1)},${baseY} Z`
+      : '';
+
+    let xLabels = '';
+    const labelEvery = Math.max(1, Math.ceil(n / 7));
     series.forEach((pt, idx) => {
-      const x = padL + idx * step + (step - barW) / 2;
-      const totalH = (pt.count / maxVal) * plotH;
-      const botH = (pt.bot_count / maxVal) * plotH;
-      const errH = (pt.error_count / maxVal) * plotH;
-      const yTotal = padT + plotH - totalH;
-      const yBot = padT + plotH - botH;
-      const yErr = padT + plotH - errH;
-
-      bars += `<g class="tl-bar" data-idx="${idx}">`;
-      bars += `<rect x="${padL + idx * step}" y="${padT}" width="${step}" height="${plotH}" fill="transparent"/>`;
-      bars += `<rect x="${x}" y="${yTotal}" width="${barW}" height="${Math.max(1, totalH)}" rx="2" fill="var(--accent)" opacity="0.82"/>`;
-      if (pt.bot_count > 0) {
-        bars += `<rect x="${x}" y="${yBot}" width="${barW}" height="${Math.max(1, botH)}" rx="2" fill="var(--bot)" opacity="0.85"/>`;
-      }
-      if (pt.error_count > 0) {
-        bars += `<rect x="${x}" y="${yErr}" width="${barW}" height="${Math.max(1, errH)}" rx="2" fill="var(--danger)" opacity="0.92"/>`;
-      }
-      bars += `</g>`;
-
-      if (idx % labelEvery === 0 || idx === series.length - 1) {
-        const lx = padL + idx * step + step / 2;
-        labels += `<text x="${lx}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${escapeHtml(fmtShortTime(pt.ts_unix, bucketSec))}</text>`;
+      if (idx % labelEvery === 0 || idx === n - 1) {
+        xLabels += `<text x="${xOf(idx).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">${escapeHtml(fmtShortTime(pt.ts_unix, bucketSec))}</text>`;
       }
     });
 
-    host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${bars}${labels}</svg><div class="chart-tooltip hidden"></div>`;
-    const tip = host.querySelector('.chart-tooltip');
+    // Subtle vertical error spikes & dots
+    let errMarks = '';
+    series.forEach((pt, i) => {
+      if (pt.error_count > 0) {
+        const ep = errPts[i];
+        errMarks += `<line x1="${ep.x.toFixed(1)}" y1="${baseY}" x2="${ep.x.toFixed(1)}" y2="${ep.y.toFixed(1)}" stroke="var(--seal)" stroke-width="1.5" opacity="0.55"/>`;
+        errMarks += `<circle cx="${ep.x.toFixed(1)}" cy="${ep.y.toFixed(1)}" r="3.2" fill="var(--seal)"/>`;
+      }
+    });
 
-    host.querySelectorAll('.tl-bar').forEach((g) => {
-      g.addEventListener('mouseenter', (ev) => {
-        const pt = series[Number(g.getAttribute('data-idx'))];
+    // Interactive invisible hit bands
+    const bandW = n > 1 ? plotW / (n - 1) : plotW;
+    let hits = '';
+    series.forEach((pt, idx) => {
+      const cx = xOf(idx);
+      const bx = Math.max(padL, cx - bandW / 2);
+      const bw = Math.min(W - padR - bx, bandW);
+      hits += `<rect class="tl-hit" data-idx="${idx}" x="${bx.toFixed(1)}" y="${padT}" width="${Math.max(8, bw).toFixed(1)}" height="${plotH}" fill="transparent"/>`;
+    });
+
+    const gradId = `tl-grad-${Math.random().toString(36).slice(2, 7)}`;
+    host.innerHTML = `
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/>
+          </linearGradient>
+        </defs>
+        ${grid}
+        ${totalArea ? `<path d="${totalArea}" fill="url(#${gradId})"/>` : ''}
+        <path d="${totalLine}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
+        ${n > 1 ? `<path d="${botLine}" fill="none" stroke="var(--bot)" stroke-width="1.5" stroke-dasharray="4,4" opacity="0.85"/>` : ''}
+        ${errMarks}
+        ${n <= 24 ? totalPts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.6" fill="var(--accent)"/>`).join('') : ''}
+        <line class="tl-crosshair hidden" x1="0" y1="${padT}" x2="0" y2="${baseY}" stroke="var(--gold)" stroke-width="1" stroke-dasharray="2,3"/>
+        <circle class="tl-focus hidden" cx="0" cy="0" r="4.5" fill="var(--gold)" stroke="var(--surface-solid)" stroke-width="1.5"/>
+        ${xLabels}
+        ${hits}
+      </svg>
+      <div class="chart-tooltip hidden"></div>`;
+
+    const tip = host.querySelector('.chart-tooltip');
+    const cross = host.querySelector('.tl-crosshair');
+    const focus = host.querySelector('.tl-focus');
+
+    host.querySelectorAll('.tl-hit').forEach((el) => {
+      el.addEventListener('mouseenter', (ev) => {
+        const idx = Number(el.getAttribute('data-idx'));
+        const pt = series[idx];
         if (!pt) return;
-        tip.innerHTML = `<strong>${escapeHtml(fmtTime(pt.ts_unix))}</strong><br>Total: <b>${fmtNum(pt.count)}</b> · Bots: <b>${fmtNum(pt.bot_count)}</b> · Errors: <b>${fmtNum(pt.error_count)}</b>`;
+        const p = totalPts[idx];
+        cross.setAttribute('x1', p.x.toFixed(1));
+        cross.setAttribute('x2', p.x.toFixed(1));
+        cross.classList.remove('hidden');
+        focus.setAttribute('cx', p.x.toFixed(1));
+        focus.setAttribute('cy', p.y.toFixed(1));
+        focus.classList.remove('hidden');
+
+        tip.innerHTML = `<div class="mono small muted">${escapeHtml(fmtTime(pt.ts_unix))}</div><div>Total <b>${fmtNum(pt.count)}</b> · Bots <b>${fmtNum(pt.bot_count)}</b> · Errors <b>${fmtNum(pt.error_count)}</b></div>`;
         tip.classList.remove('hidden');
         positionTooltip(host, tip, ev);
       });
-      g.addEventListener('mousemove', (ev) => positionTooltip(host, tip, ev));
-      g.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+      el.addEventListener('mousemove', (ev) => positionTooltip(host, tip, ev));
+      el.addEventListener('mouseleave', () => {
+        cross.classList.add('hidden');
+        focus.classList.add('hidden');
+        tip.classList.add('hidden');
+      });
     });
   }
 
   function positionTooltip(container, tip, ev) {
     const rect = container.getBoundingClientRect();
-    let x = ev.clientX - rect.left + 12;
-    let y = ev.clientY - rect.top - 12;
+    let x = ev.clientX - rect.left + 14;
+    let y = ev.clientY - rect.top - 16;
     if (x + tip.offsetWidth > rect.width - 8) x = rect.width - tip.offsetWidth - 8;
     if (x < 4) x = 4;
     if (y < 4) y = 4;
@@ -150,7 +212,7 @@
       const color = CLIENT_COLORS[it.name] || '#6b7280';
       const seg = document.createElement('div');
       seg.className = 'stack-seg';
-      seg.style.width = `${Math.max(0.8, pct)}%`;
+      seg.style.width = `${Math.max(1.2, pct)}%`;
       seg.style.background = color;
       seg.title = `${it.name}: ${fmtNum(it.count)} (${pct.toFixed(1)}%)`;
       if (onClick) seg.addEventListener('click', () => onClick(it.name));
@@ -178,75 +240,10 @@
     host.appendChild(legend);
   }
 
-  // Simplified equirectangular world land silhouettes (viewBox 0 0 1000 500)
-  const WORLD_LAND_PATHS = [
-    // North America
-    'M70,70 L170,65 L245,95 L290,125 L265,175 L230,210 L195,235 L175,220 L150,185 L120,165 L85,120 Z',
-    // Greenland
-    'M315,35 L395,30 L410,75 L360,105 L325,85 Z',
-    // South America
-    'M245,255 L295,260 L345,310 L330,375 L290,445 L265,440 L250,365 L235,300 Z',
-    // Europe
-    'M455,70 L535,62 L585,88 L560,138 L515,152 L475,148 L450,122 Z',
-    // Africa
-    'M455,175 L540,170 L605,215 L615,280 L565,375 L520,390 L485,320 L450,245 Z',
-    // Asia
-    'M575,65 L750,62 L875,92 L880,155 L825,215 L775,245 L715,220 L660,235 L605,195 L575,145 Z',
-    // Japan / Islands
-    'M855,140 L875,145 L868,175 L850,170 Z',
-    // SE Asia / Indonesia
-    'M760,255 L825,268 L845,288 L795,292 L755,272 Z',
-    // Australia
-    'M790,325 L885,320 L908,378 L865,412 L795,392 Z',
-  ];
-
-  function renderWorldMap(host, countries, onCountryClick) {
-    host.innerHTML = '';
-    const W = 1000;
-    const H = 500;
-    const maxCount = Math.max(1, ...(countries || []).map((c) => c.count));
-
-    const land = WORLD_LAND_PATHS.map((d) => `<path class="map-land" d="${d}"/>`).join('');
-    let graticule = '';
-    for (let x = 100; x < W; x += 100) {
-      graticule += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="var(--border)" stroke-width="0.6" opacity="0.45"/>`;
-    }
-    for (let y = 100; y < H; y += 100) {
-      graticule += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="var(--border)" stroke-width="0.6" opacity="0.45"/>`;
-    }
-
-    const bubbles = (countries || []).map((c, idx) => {
-      const cx = ((c.lon + 180) / 360) * W;
-      const cy = ((90 - c.lat) / 180) * H;
-      const r = 5 + Math.sqrt(c.count / maxCount) * 20;
-      return `<circle class="map-bubble" data-idx="${idx}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}"/>`;
-    }).join('');
-
-    host.innerHTML = `<svg class="map-svg" viewBox="0 0 ${W} ${H}">${graticule}${land}${bubbles}</svg><div class="chart-tooltip hidden"></div>`;
-    const tip = host.querySelector('.chart-tooltip');
-
-    host.querySelectorAll('.map-bubble').forEach((el) => {
-      el.addEventListener('mouseenter', (ev) => {
-        const c = countries[Number(el.getAttribute('data-idx'))];
-        if (!c) return;
-        tip.innerHTML = `<strong>${countryFlag(c.country_code)} ${escapeHtml(c.country || c.country_code)}</strong><br>Requests: <b>${fmtNum(c.count)}</b> · Unique IPs: <b>${fmtNum(c.unique_ips)}</b>`;
-        tip.classList.remove('hidden');
-        positionTooltip(host, tip, ev);
-      });
-      el.addEventListener('mousemove', (ev) => positionTooltip(host, tip, ev));
-      el.addEventListener('mouseleave', () => tip.classList.add('hidden'));
-      el.addEventListener('click', () => {
-        const c = countries[Number(el.getAttribute('data-idx'))];
-        if (c && onCountryClick) onCountryClick(c.country_code);
-      });
-    });
-  }
-
   window.Charts = {
     renderTimeline,
     renderBarList,
     renderClientMix,
-    renderWorldMap,
     fmtBytes,
   };
 })();

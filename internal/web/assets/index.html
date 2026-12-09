@@ -1,421 +1,576 @@
 <!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="zh-TW" data-color-scheme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>hoshi-logs — Multi-Server SSH Access Log &amp; Request Attribution</title>
+  <title>Hoshi Logs — Celestial Multi-Server Access Observatory</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <!-- Atmospheric backdrop (Celestia blooms, night stars, whisper paper grain) -->
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop-bloom"></div>
+    <div class="backdrop-stars"></div>
+    <div class="backdrop-grain"></div>
+  </div>
+
   <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-left">
-        <div class="brand">
-          <svg class="brand-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/>
-          </svg>
-          <span class="brand-name">hoshi-logs</span>
-          <span class="badge badge-subtle" id="app-version">dev</span>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <div class="masthead-left">
+          <a href="#observatory" class="brand" id="brand-home">
+            <span class="brand-wordmark">Hoshi Logs</span>
+            <span class="brand-star" aria-hidden="true">✦</span>
+            <span class="brand-ver mono" id="app-version">dev</span>
+          </a>
+          <nav class="nav-links" role="tablist">
+            <button class="nav-link active" data-tab="overview" data-i18n="nav.overview">觀測台</button>
+            <button class="nav-link" data-tab="attribution" data-i18n="nav.attribution">歸因剖析</button>
+            <button class="nav-link" data-tab="requests" data-i18n="nav.requests">請求明細</button>
+            <button class="nav-link" data-tab="servers" data-i18n="nav.servers">遠端主機</button>
+            <button class="nav-link" data-tab="settings" data-i18n="nav.settings">設定</button>
+          </nav>
         </div>
-        <nav class="nav-tabs" role="tablist">
-          <button class="nav-tab active" data-tab="overview" data-i18n="nav.overview">Overview</button>
-          <button class="nav-tab" data-tab="attribution" data-i18n="nav.attribution">Attribution</button>
-          <button class="nav-tab" data-tab="map" data-i18n="nav.map">World Map</button>
-          <button class="nav-tab" data-tab="requests" data-i18n="nav.requests">Requests</button>
-          <button class="nav-tab" data-tab="servers" data-i18n="nav.servers">Servers</button>
-          <button class="nav-tab" data-tab="settings" data-i18n="nav.settings">Settings</button>
-        </nav>
-      </div>
-      <div class="topbar-right">
-        <span class="live-indicator" id="sse-indicator" title="Live event stream">
-          <span class="dot"></span>
-          <span id="sse-label" data-i18n="status.connected">Live</span>
-        </span>
-        <button class="btn btn-primary btn-sm" id="btn-sync-all">
-          <span class="btn-label" data-i18n="action.syncAll">Sync All</span>
-        </button>
-        <select id="lang-select" class="select-compact" aria-label="Language">
-          <option value="zh-TW">繁體中文</option>
-          <option value="zh-CN">简体中文</option>
-          <option value="en">English</option>
-          <option value="ja">日本語</option>
-        </select>
-        <button class="btn btn-ghost btn-sm" id="btn-theme" title="Toggle theme">◐</button>
+
+        <div class="masthead-right">
+          <div class="control-capsule">
+            <span class="live-dot-wrap" id="sse-indicator" title="Live event stream">
+              <span class="live-dot"></span>
+              <span class="live-label" id="sse-label" data-i18n="status.connected">即時</span>
+            </span>
+            <span class="capsule-sep"></span>
+            <button class="capsule-btn capsule-accent" id="btn-sync-all">
+              <span class="btn-label" data-i18n="action.syncAll">同步全部</span>
+            </button>
+            <span class="capsule-sep"></span>
+            <select id="lang-select" class="capsule-select" aria-label="Language">
+              <option value="zh-TW">繁中</option>
+              <option value="zh-CN">简中</option>
+              <option value="en">EN</option>
+              <option value="ja">日本語</option>
+            </select>
+            <span class="capsule-sep"></span>
+            <button class="capsule-btn icon-only" id="btn-theme" title="Toggle Day / Night">☾</button>
+          </div>
+        </div>
       </div>
     </header>
 
-    <section class="context-bar" id="context-bar">
-      <div class="server-pills" id="server-pills"></div>
-      <div class="range-bar">
-        <div class="segmented" id="range-buttons">
-          <button class="seg-btn" data-range="1h">1h</button>
-          <button class="seg-btn" data-range="6h">6h</button>
-          <button class="seg-btn active" data-range="24h">24h</button>
-          <button class="seg-btn" data-range="7d">7d</button>
-          <button class="seg-btn" data-range="30d">30d</button>
-          <button class="seg-btn" data-range="all" data-i18n="range.all">All</button>
+    <div class="page-wrap">
+      <!-- Slim floating scope & range ribbon -->
+      <section class="scope-ribbon" id="context-bar">
+        <div class="server-pills" id="server-pills"></div>
+        <div class="scope-right">
+          <div class="range-tabs" id="range-buttons">
+            <button class="range-btn" data-range="1h">1h</button>
+            <button class="range-btn" data-range="6h">6h</button>
+            <button class="range-btn active" data-range="24h">24h</button>
+            <button class="range-btn" data-range="7d">7d</button>
+            <button class="range-btn" data-range="30d">30d</button>
+            <button class="range-btn" data-range="all" data-i18n="range.all">全部</button>
+          </div>
+          <button class="pill-action" id="btn-toggle-filters" data-i18n="action.filters">篩選</button>
+          <button class="pill-action" id="btn-refresh" title="Refresh">↻</button>
         </div>
-        <button class="btn btn-ghost btn-sm" id="btn-toggle-filters" data-i18n="action.filters">Filters</button>
-        <button class="btn btn-ghost btn-sm" id="btn-refresh" data-i18n="action.refresh">Refresh</button>
-      </div>
-    </section>
+      </section>
 
-    <section class="filter-drawer hidden" id="filter-drawer">
-      <div class="filter-grid">
-        <label class="field">
-          <span data-i18n="filter.search">Search</span>
-          <input type="text" id="f-search" placeholder="path, IP, vhost, UA...">
-        </label>
-        <label class="field">
-          <span data-i18n="filter.ip">IP (prefix ! to exclude)</span>
-          <input type="text" id="f-ip" placeholder="1.2.3.4 or !127.0.0.1">
-        </label>
-        <label class="field">
-          <span data-i18n="filter.path">Path</span>
-          <input type="text" id="f-path" placeholder="/api or !/healthz">
-        </label>
-        <label class="field">
-          <span data-i18n="filter.vhost">VHost</span>
-          <input type="text" id="f-vhost" placeholder="blog.example.com">
-        </label>
-        <label class="field">
-          <span data-i18n="filter.status">Status</span>
-          <input type="text" id="f-status" placeholder="200, 4xx, !404">
-        </label>
-        <label class="field">
-          <span data-i18n="filter.clientType">Client Type</span>
-          <select id="f-client-type">
-            <option value="" data-i18n="filter.any">Any</option>
-            <option value="human">Human</option>
-            <option value="ai_bot">AI Bot</option>
-            <option value="search_bot">Search Bot</option>
-            <option value="seo_bot">SEO Bot</option>
-            <option value="cli">CLI / Library</option>
-            <option value="monitor">Monitor</option>
-            <option value="bot">Other Bot</option>
-            <option value="!human" data-i18n="filter.excludeHuman">Only Bots / Non-Human</option>
-          </select>
-        </label>
-        <label class="field">
-          <span data-i18n="filter.network">Network</span>
-          <select id="f-network">
-            <option value="" data-i18n="filter.any">Any</option>
-            <option value="isp">ISP / Residential</option>
-            <option value="cloud">Cloud / VPS</option>
-            <option value="cdn">CDN</option>
-            <option value="private">Private / LAN</option>
-          </select>
-        </label>
-        <label class="field">
-          <span data-i18n="filter.country">Country Code</span>
-          <input type="text" id="f-country" placeholder="JP, TW, US, !CN">
-        </label>
-      </div>
-      <div class="filter-actions">
-        <button class="btn btn-primary btn-sm" id="btn-apply-filters" data-i18n="action.apply">Apply</button>
-        <button class="btn btn-ghost btn-sm" id="btn-clear-filters" data-i18n="action.clear">Clear</button>
-        <span class="muted small" data-i18n="filter.hint">Tip: comma-separate terms and prefix with ! to exclude (e.g. !/static, !/favicon.ico).</span>
-      </div>
-    </section>
+      <!-- Collapsible Filter Bar -->
+      <section class="glass-panel filter-drawer hidden" id="filter-drawer">
+        <div class="filter-grid">
+          <label class="field">
+            <span data-i18n="filter.search">關鍵字搜尋</span>
+            <input type="text" id="f-search" placeholder="path, IP, vhost, UA...">
+          </label>
+          <label class="field">
+            <span data-i18n="filter.ip">IP（前綴 ! 排除）</span>
+            <input type="text" id="f-ip" placeholder="1.2.3.4 or !127.0.0.1">
+          </label>
+          <label class="field">
+            <span data-i18n="filter.path">路徑</span>
+            <input type="text" id="f-path" placeholder="/api or !/healthz">
+          </label>
+          <label class="field">
+            <span data-i18n="filter.vhost">站點 VHost</span>
+            <input type="text" id="f-vhost" placeholder="blog.example.com">
+          </label>
+          <label class="field">
+            <span data-i18n="filter.status">狀態碼</span>
+            <input type="text" id="f-status" placeholder="200, 4xx, !404">
+          </label>
+          <label class="field">
+            <span data-i18n="filter.clientType">訪客類型</span>
+            <select id="f-client-type">
+              <option value="" data-i18n="filter.any">不限</option>
+              <option value="human">Human</option>
+              <option value="ai_bot">AI Bot</option>
+              <option value="search_bot">Search Bot</option>
+              <option value="seo_bot">SEO Bot</option>
+              <option value="cli">CLI / Library</option>
+              <option value="monitor">Monitor</option>
+              <option value="bot">Other Bot</option>
+              <option value="!human" data-i18n="filter.excludeHuman">僅看爬蟲／非人類</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="filter.network">網路類型</span>
+            <select id="f-network">
+              <option value="" data-i18n="filter.any">不限</option>
+              <option value="isp">ISP / Residential</option>
+              <option value="cloud">Cloud / VPS</option>
+              <option value="cdn">CDN</option>
+              <option value="private">Private / LAN</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="filter.country">國家代碼</span>
+            <input type="text" id="f-country" placeholder="JP, TW, US, !CN">
+          </label>
+        </div>
+        <div class="filter-actions">
+          <button class="btn btn-primary btn-sm" id="btn-apply-filters" data-i18n="action.apply">套用</button>
+          <button class="btn btn-ghost btn-sm" id="btn-clear-filters" data-i18n="action.clear">清除</button>
+          <span class="muted small" data-i18n="filter.hint">提示：支援逗號分隔與 ! 排除（例：!/static, !/favicon.ico）。</span>
+        </div>
+      </section>
 
-    <div class="active-filter-chips hidden" id="active-filter-chips"></div>
+      <div class="active-filter-chips hidden" id="active-filter-chips"></div>
 
-    <main class="main-content">
-      <!-- Onboarding banner when no servers configured -->
-      <section class="empty-hero hidden" id="onboarding-banner">
-        <h2 data-i18n="onboarding.title">Connect your first server over SSH</h2>
-        <p data-i18n="onboarding.desc">Zero server-side installation required. Import hosts straight from your local ~/.ssh/config or add any SSH / local log source to start analyzing multi-server traffic and request attribution.</p>
+      <!-- Onboarding hero when fleet is empty -->
+      <section class="glass-panel empty-hero hidden" id="onboarding-banner">
+        <div class="editorial-kicker">SSH ZERO-INSTALL OBSERVATORY</div>
+        <h2 data-i18n="onboarding.title">透過 SSH 連線第一台伺服器</h2>
+        <p data-i18n="onboarding.desc">伺服器端無需安裝任何程式。直接從本機 ~/.ssh/config 匯入主機，或新增任意 SSH／本機日誌來源，即可於 3D 星圖地球儀上即時洞察多伺服器流量與請求歸因。</p>
         <div class="hero-actions">
-          <button class="btn btn-primary" id="btn-onboard-ssh-import" data-i18n="servers.importSSH">Import from ~/.ssh/config</button>
-          <button class="btn btn-secondary" id="btn-onboard-add" data-i18n="servers.add">Add Server</button>
+          <button class="btn btn-primary" id="btn-onboard-ssh-import" data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</button>
+          <button class="btn btn-secondary" id="btn-onboard-add" data-i18n="servers.add">新增伺服器</button>
         </div>
       </section>
 
-      <!-- TAB: Overview -->
-      <section class="tab-panel" id="tab-overview">
-        <div class="kpi-grid" id="kpi-grid"></div>
-        <div class="card">
-          <div class="card-header">
-            <h3 data-i18n="chart.timeline">Request Timeline</h3>
-            <div class="legend">
-              <span class="legend-item"><i class="swatch swatch-primary"></i><span data-i18n="legend.total">Total</span></span>
-              <span class="legend-item"><i class="swatch swatch-bot"></i><span data-i18n="legend.bots">Automated / Bots</span></span>
-              <span class="legend-item"><i class="swatch swatch-error"></i><span data-i18n="legend.errors">4xx / 5xx</span></span>
-            </div>
-          </div>
-          <div class="chart-host" id="chart-timeline"></div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.byServer">Traffic by Server</h3></div>
-            <div id="chart-by-server"></div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.statuses">HTTP Status Codes</h3></div>
-            <div id="chart-statuses"></div>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.topPaths">Top Request Paths</h3></div>
-            <div id="chart-paths"></div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.topVHosts">Top Virtual Hosts</h3></div>
-            <div id="chart-vhosts"></div>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.topReferers">Top Referer Domains</h3></div>
-            <div id="chart-referers"></div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="chart.topIPs">Top Client IPs</h3></div>
-            <div id="chart-ips"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: Attribution -->
-      <section class="tab-panel hidden" id="tab-attribution">
-        <div class="card">
-          <div class="card-header"><h3 data-i18n="attr.clientMix">Client Composition (Human vs. Bots / AI / CLI)</h3></div>
-          <div id="chart-client-mix"></div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="attr.topBots">Top Bots, AI Crawlers &amp; CLI Clients</h3></div>
-            <div id="chart-bots"></div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="attr.networkTypes">Network Attribution (ISP / Cloud / CDN)</h3></div>
-            <div id="chart-networks"></div>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="attr.topOrgs">Top ASN / Organizations</h3></div>
-            <div id="chart-orgs"></div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="attr.osBrowsers">Operating Systems &amp; Browsers</h3></div>
-            <div class="split-subgrid">
-              <div id="chart-os"></div>
-              <div id="chart-browsers"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: World Map -->
-      <section class="tab-panel hidden" id="tab-map">
-        <div class="card">
-          <div class="card-header">
-            <h3 data-i18n="map.title">Request Origin World Map</h3>
-            <span class="muted small" id="map-summary"></span>
-          </div>
-          <div class="map-wrap" id="world-map-host"></div>
-        </div>
-        <div class="card">
-          <div class="card-header"><h3 data-i18n="map.countries">Countries &amp; Regions</h3></div>
-          <div id="map-country-table"></div>
-        </div>
-      </section>
-
-      <!-- TAB: Requests -->
-      <section class="tab-panel hidden" id="tab-requests">
-        <div class="card">
-          <div class="card-header">
-            <h3 data-i18n="requests.title">Access Log Explorer</h3>
-            <div class="pager">
-              <span class="muted small" id="req-count-label"></span>
-              <button class="btn btn-ghost btn-sm" id="btn-prev-page">&larr;</button>
-              <span class="small mono" id="req-page-label">1 / 1</span>
-              <button class="btn btn-ghost btn-sm" id="btn-next-page">&rarr;</button>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th data-i18n="col.time">Time</th>
-                  <th data-i18n="col.server">Server</th>
-                  <th data-i18n="col.status">Status</th>
-                  <th data-i18n="col.request">Request</th>
-                  <th data-i18n="col.client">Client / IP</th>
-                  <th data-i18n="col.attribution">Attribution</th>
-                  <th data-i18n="col.size">Size</th>
-                </tr>
-              </thead>
-              <tbody id="requests-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: Servers -->
-      <section class="tab-panel hidden" id="tab-servers">
-        <div class="section-toolbar">
-          <div>
-            <h2 data-i18n="servers.title">Servers &amp; Log Sources</h2>
-            <p class="muted small" data-i18n="servers.subtitle">Connect via SSH (SFTP or Exec/sudo) with zero server-side agents, or add local log files.</p>
-          </div>
-          <div class="toolbar-actions">
-            <button class="btn btn-secondary" id="btn-import-ssh" data-i18n="servers.importSSH">Import from ~/.ssh/config</button>
-            <button class="btn btn-primary" id="btn-add-server" data-i18n="servers.add">Add Server</button>
-          </div>
-        </div>
-
-        <div class="server-grid" id="server-cards"></div>
-
-        <div class="card">
-          <div class="card-header">
-            <h3 data-i18n="servers.syncHistory">Recent Sync History</h3>
-            <button class="btn btn-ghost btn-sm" id="btn-refresh-runs" data-i18n="action.refresh">Refresh</button>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th data-i18n="col.time">Time</th>
-                  <th data-i18n="col.server">Server</th>
-                  <th data-i18n="col.trigger">Trigger</th>
-                  <th data-i18n="col.status">Status</th>
-                  <th data-i18n="col.files">Files</th>
-                  <th data-i18n="col.bytes">Read</th>
-                  <th data-i18n="col.inserted">Inserted</th>
-                  <th data-i18n="col.detail">Detail</th>
-                </tr>
-              </thead>
-              <tbody id="sync-runs-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: Settings -->
-      <section class="tab-panel hidden" id="tab-settings">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="settings.geoTitle">IP Intelligence &amp; GeoIP</h3></div>
-            <form id="settings-form" class="form-stack">
-              <label class="field">
-                <span data-i18n="settings.geoMode">Resolution Mode</span>
-                <select id="s-geo-mode">
-                  <option value="hybrid">Hybrid (Offline MMDB first, Online fallback)</option>
-                  <option value="mmdb">Offline MMDB Only (100% Private)</option>
-                  <option value="online">Online API Only</option>
-                  <option value="off">Disabled</option>
-                </select>
-              </label>
-              <label class="field">
-                <span data-i18n="settings.cityMMDB">City / Country MMDB Path (GeoLite2 / DB-IP)</span>
-                <input type="text" id="s-city-mmdb" placeholder="/path/to/GeoLite2-City.mmdb">
-              </label>
-              <label class="field">
-                <span data-i18n="settings.asnMMDB">ASN MMDB Path (GeoLite2-ASN / DB-IP ASN)</span>
-                <input type="text" id="s-asn-mmdb" placeholder="/path/to/GeoLite2-ASN.mmdb">
-              </label>
-              <label class="field">
-                <span data-i18n="settings.geoEndpoint">Online Geo Endpoint Template</span>
-                <input type="text" id="s-geo-endpoint" placeholder="https://ipwho.is/{ip}">
-              </label>
-              <div class="status-box" id="geo-status-box"></div>
-
-              <hr class="divider">
-              <h4 data-i18n="settings.sshTitle">SSH &amp; Storage</h4>
-              <label class="field">
-                <span data-i18n="settings.sshConfigPath">SSH Config Path (leave blank for ~/.ssh/config)</span>
-                <input type="text" id="s-ssh-config" placeholder="~/.ssh/config">
-              </label>
-              <label class="field">
-                <span data-i18n="settings.knownHostsPath">Known Hosts Path (leave blank for ~/.ssh/known_hosts)</span>
-                <input type="text" id="s-known-hosts" placeholder="~/.ssh/known_hosts">
-              </label>
-              <label class="field">
-                <span data-i18n="settings.retentionDays">Request Retention (days, 0 = keep forever)</span>
-                <input type="number" id="s-retention" min="0" max="3650" value="90">
-              </label>
-              <label class="checkbox-field">
-                <input type="checkbox" id="s-auto-sync">
-                <span data-i18n="settings.autoSync">Automatically sync all enabled servers on launch</span>
-              </label>
-              <div class="form-actions">
-                <button type="submit" class="btn btn-primary" data-i18n="action.save">Save Settings</button>
-                <button type="button" class="btn btn-secondary" id="btn-prune-now" data-i18n="settings.pruneNow">Prune Expired Now</button>
+      <!-- TAB 1: Observatory (3D Globe Hero + Telemetry + Timeline + Signals) -->
+      <main class="main-content">
+        <section class="tab-panel" id="tab-overview">
+          <!-- Signature 3D Globe + Editorial Telemetry Hero -->
+          <div class="observatory-hero glass-panel lead-surface">
+            <div class="globe-stage-col">
+              <div class="globe-canvas-wrap" id="hero-globe-wrap">
+                <canvas id="hero-globe-canvas" class="globe-canvas"></canvas>
+                <div class="globe-tooltip hidden" id="hero-globe-tooltip"></div>
+                <div class="globe-corner-tl">
+                  <span class="editorial-kicker" data-i18n="globe.kicker">GLOBAL ORIGIN ATLAS</span>
+                  <span class="muted small" id="hero-globe-meta"></span>
+                </div>
+                <div class="globe-corner-bl">
+                  <button class="pill-glass" id="btn-hero-spin" data-i18n="globe.pause">暫停自轉</button>
+                  <button class="pill-glass" id="btn-hero-reset" data-i18n="globe.reset">重置視角</button>
+                </div>
+                <div class="globe-corner-br">
+                  <button class="pill-glass pill-expand" id="btn-expand-globe">
+                    <span data-i18n="globe.expand">展開 3D 地球儀</span>
+                    <span aria-hidden="true">⤢</span>
+                  </button>
+                </div>
               </div>
-            </form>
+            </div>
+
+            <div class="telemetry-col">
+              <div class="hero-stat-block">
+                <div class="editorial-kicker" data-i18n="kpi.requests">TOTAL REQUESTS</div>
+                <div class="hero-number" id="hero-total-requests">0</div>
+                <div class="hero-sub muted" id="hero-total-sub">—</div>
+              </div>
+
+              <div class="telemetry-metrics" id="kpi-grid"></div>
+
+              <div class="hero-origins">
+                <div class="sub-header">
+                  <span class="sub-title" data-i18n="globe.topOrigins">主要請求來源</span>
+                  <button class="link-btn" id="btn-open-globe-dist" data-i18n="globe.viewDistribution">展開完整分佈 &rarr;</button>
+                </div>
+                <div id="hero-origins-list"></div>
+              </div>
+            </div>
           </div>
 
-          <div class="card">
-            <div class="card-header"><h3 data-i18n="parser.testerTitle">Log Format &amp; Pattern Tester</h3></div>
-            <div class="form-stack">
-              <div class="grid-2-tight">
-                <label class="field">
-                  <span data-i18n="parser.engine">Engine</span>
-                  <select id="pt-engine">
-                    <option value="auto">Auto Detect</option>
-                    <option value="nginx">Nginx</option>
-                    <option value="apache">Apache</option>
-                    <option value="caddy">Caddy JSON</option>
-                    <option value="json">Generic JSON</option>
-                    <option value="custom">Custom ($var / %format)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="parser.preset">Preset</span>
-                  <select id="pt-preset">
-                    <option value="">Default</option>
-                    <option value="combined">combined</option>
-                    <option value="vhost_combined">vhost_combined</option>
-                    <option value="common">common</option>
-                    <option value="timed">timed</option>
-                    <option value="json">json</option>
-                  </select>
-                </label>
-              </div>
-              <label class="field">
-                <span data-i18n="parser.pattern">Custom Pattern (Nginx $remote_addr or Apache %h)</span>
-                <input type="text" id="pt-pattern" placeholder='$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"'>
-              </label>
-              <label class="field">
-                <span data-i18n="parser.sampleLine">Sample Log Line</span>
-                <textarea id="pt-line" rows="3" placeholder='203.0.113.42 - - [10/Dec/2026:05:12:03 +0000] "GET /posts/hello HTTP/2.0" 200 4192 "https://news.ycombinator.com/" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"'></textarea>
-              </label>
+          <!-- Smooth Area Stream Timeline -->
+          <section class="glass-panel">
+            <div class="panel-head">
               <div>
-                <button class="btn btn-primary btn-sm" id="btn-test-parser" data-i18n="parser.runTest">Test Parse</button>
+                <span class="editorial-kicker">CHRONOLOGY</span>
+                <h3 data-i18n="chart.timeline">請求時間軸</h3>
               </div>
-              <pre class="code-out hidden" id="pt-output"></pre>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch swatch-primary"></i><span data-i18n="legend.total">全部請求</span></span>
+                <span class="legend-item"><i class="swatch swatch-bot"></i><span data-i18n="legend.bots">爬蟲／自動化</span></span>
+                <span class="legend-item"><i class="swatch swatch-error"></i><span data-i18n="legend.errors">4xx / 5xx</span></span>
+              </div>
+            </div>
+            <div class="chart-host" id="chart-timeline"></div>
+          </section>
+
+          <!-- Fleet & Signals Editorial Columns -->
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">FLEET</span>
+                  <h3 data-i18n="chart.byServer">各伺服器流量分布</h3>
+                </div>
+              </div>
+              <div id="chart-by-server"></div>
+            </section>
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">RESPONSES</span>
+                  <h3 data-i18n="chart.statuses">HTTP 狀態碼</h3>
+                </div>
+              </div>
+              <div id="chart-statuses"></div>
+            </section>
+          </div>
+
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">ROUTES</span>
+                  <h3 data-i18n="chart.topPaths">熱門請求路徑</h3>
+                </div>
+              </div>
+              <div id="chart-paths"></div>
+            </section>
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">HOSTS</span>
+                  <h3 data-i18n="chart.topVHosts">熱門虛擬主機 (VHost)</h3>
+                </div>
+              </div>
+              <div id="chart-vhosts"></div>
+            </section>
+          </div>
+
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">REFERRALS</span>
+                  <h3 data-i18n="chart.topReferers">熱門來源網域</h3>
+                </div>
+              </div>
+              <div id="chart-referers"></div>
+            </section>
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">ORIGINS</span>
+                  <h3 data-i18n="chart.topIPs">熱門來源 IP</h3>
+                </div>
+              </div>
+              <div id="chart-ips"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- TAB 2: Attribution -->
+        <section class="tab-panel hidden" id="tab-attribution">
+          <section class="glass-panel">
+            <div class="panel-head">
+              <div>
+                <span class="editorial-kicker">COMPOSITION</span>
+                <h3 data-i18n="attr.clientMix">訪客組成（人類 vs. 爬蟲／AI／CLI）</h3>
+              </div>
+            </div>
+            <div id="chart-client-mix"></div>
+          </section>
+
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">AUTOMATION</span>
+                  <h3 data-i18n="attr.topBots">熱門爬蟲、AI 抓取與 CLI 工具</h3>
+                </div>
+              </div>
+              <div id="chart-bots"></div>
+            </section>
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">INFRASTRUCTURE</span>
+                  <h3 data-i18n="attr.networkTypes">網路來源歸因（ISP／雲端／CDN）</h3>
+                </div>
+              </div>
+              <div id="chart-networks"></div>
+            </section>
+          </div>
+
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">AUTONOMOUS SYSTEMS</span>
+                  <h3 data-i18n="attr.topOrgs">熱門 ASN／網路組織</h3>
+                </div>
+              </div>
+              <div id="chart-orgs"></div>
+            </section>
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">ENVIRONMENTS</span>
+                  <h3 data-i18n="attr.osBrowsers">作業系統與瀏覽器</h3>
+                </div>
+              </div>
+              <div class="split-subgrid">
+                <div id="chart-os"></div>
+                <div id="chart-browsers"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- TAB 3: Requests Ledger -->
+        <section class="tab-panel hidden" id="tab-requests">
+          <section class="glass-panel">
+            <div class="panel-head">
+              <div>
+                <span class="editorial-kicker">ACCESS LEDGER</span>
+                <h3 data-i18n="requests.title">存取日誌明細</h3>
+              </div>
+              <div class="pager">
+                <span class="muted small mono" id="req-count-label"></span>
+                <button class="pill-action" id="btn-prev-page">&larr;</button>
+                <span class="small mono" id="req-page-label">1 / 1</span>
+                <button class="pill-action" id="btn-next-page">&rarr;</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="col.time">時間</th>
+                    <th data-i18n="col.server">伺服器</th>
+                    <th data-i18n="col.status">狀態</th>
+                    <th data-i18n="col.request">請求內容</th>
+                    <th data-i18n="col.client">來源 IP</th>
+                    <th data-i18n="col.attribution">歸因資訊</th>
+                    <th data-i18n="col.size">大小</th>
+                  </tr>
+                </thead>
+                <tbody id="requests-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- TAB 4: Servers Fleet -->
+        <section class="tab-panel hidden" id="tab-servers">
+          <div class="section-toolbar">
+            <div>
+              <span class="editorial-kicker">SSH FLEET</span>
+              <h2 data-i18n="servers.title">遠端主機與日誌來源</h2>
+              <p class="muted small" data-i18n="servers.subtitle">透過 SSH（SFTP 或 Exec/sudo）零安裝取得遠端伺服器日誌，或新增本機日誌檔。</p>
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-secondary" id="btn-import-ssh" data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</button>
+              <button class="btn btn-primary" id="btn-add-server" data-i18n="servers.add">新增伺服器</button>
             </div>
           </div>
-        </div>
-      </section>
-    </main>
+
+          <div class="server-grid" id="server-cards"></div>
+
+          <section class="glass-panel">
+            <div class="panel-head">
+              <div>
+                <span class="editorial-kicker">HISTORY</span>
+                <h3 data-i18n="servers.syncHistory">最近同步紀錄</h3>
+              </div>
+              <button class="pill-action" id="btn-refresh-runs" data-i18n="action.refresh">重新整理</button>
+            </div>
+            <div class="table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="col.time">時間</th>
+                    <th data-i18n="col.server">伺服器</th>
+                    <th data-i18n="col.trigger">觸發方式</th>
+                    <th data-i18n="col.status">狀態</th>
+                    <th data-i18n="col.files">檔案數</th>
+                    <th data-i18n="col.bytes">讀取量</th>
+                    <th data-i18n="col.inserted">新增筆數</th>
+                    <th data-i18n="col.detail">說明</th>
+                  </tr>
+                </thead>
+                <tbody id="sync-runs-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- TAB 5: Settings & Pattern Tester -->
+        <section class="tab-panel hidden" id="tab-settings">
+          <div class="grid-2">
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">PREFERENCES</span>
+                  <h3 data-i18n="settings.geoTitle">IP 歸因與 GeoIP 設定</h3>
+                </div>
+              </div>
+              <form id="settings-form" class="form-stack">
+                <label class="field">
+                  <span data-i18n="settings.geoMode">解析模式</span>
+                  <select id="s-geo-mode">
+                    <option value="hybrid">Hybrid (Offline MMDB first, Online fallback)</option>
+                    <option value="mmdb">Offline MMDB Only (100% Private)</option>
+                    <option value="online">Online API Only</option>
+                    <option value="off">Disabled</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="settings.cityMMDB">City / Country MMDB 路徑</span>
+                  <input type="text" id="s-city-mmdb" placeholder="/path/to/GeoLite2-City.mmdb">
+                </label>
+                <label class="field">
+                  <span data-i18n="settings.asnMMDB">ASN MMDB 路徑</span>
+                  <input type="text" id="s-asn-mmdb" placeholder="/path/to/GeoLite2-ASN.mmdb">
+                </label>
+                <label class="field">
+                  <span data-i18n="settings.geoEndpoint">線上 Geo API 網址範本</span>
+                  <input type="text" id="s-geo-endpoint" placeholder="https://ipwho.is/{ip}">
+                </label>
+                <div class="status-box" id="geo-status-box"></div>
+
+                <hr class="divider">
+                <span class="editorial-kicker">SSH &amp; RETENTION</span>
+                <label class="field">
+                  <span data-i18n="settings.sshConfigPath">SSH 設定檔路徑</span>
+                  <input type="text" id="s-ssh-config" placeholder="~/.ssh/config">
+                </label>
+                <label class="field">
+                  <span data-i18n="settings.knownHostsPath">known_hosts 路徑</span>
+                  <input type="text" id="s-known-hosts" placeholder="~/.ssh/known_hosts">
+                </label>
+                <label class="field">
+                  <span data-i18n="settings.retentionDays">日誌保留天數（0 = 永久）</span>
+                  <input type="number" id="s-retention" min="0" max="3650" value="90">
+                </label>
+                <label class="checkbox-field">
+                  <input type="checkbox" id="s-auto-sync">
+                  <span data-i18n="settings.autoSync">啟動時自動同步所有已啟用的伺服器</span>
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" data-i18n="action.save">儲存設定</button>
+                  <button type="button" class="btn btn-secondary" id="btn-prune-now" data-i18n="settings.pruneNow">立即清理過期資料</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="glass-panel">
+              <div class="panel-head">
+                <div>
+                  <span class="editorial-kicker">PARSER LAB</span>
+                  <h3 data-i18n="parser.testerTitle">日誌格式與自訂規則測試</h3>
+                </div>
+              </div>
+              <div class="form-stack">
+                <div class="grid-2-tight">
+                  <label class="field">
+                    <span data-i18n="parser.engine">解析引擎</span>
+                    <select id="pt-engine">
+                      <option value="auto">Auto Detect</option>
+                      <option value="nginx">Nginx</option>
+                      <option value="apache">Apache</option>
+                      <option value="caddy">Caddy JSON</option>
+                      <option value="json">Generic JSON</option>
+                      <option value="custom">Custom ($var / %format)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="parser.preset">預設格式</span>
+                    <select id="pt-preset">
+                      <option value="">Default</option>
+                      <option value="combined">combined</option>
+                      <option value="vhost_combined">vhost_combined</option>
+                      <option value="common">common</option>
+                      <option value="timed">timed</option>
+                      <option value="json">json</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">
+                  <span data-i18n="parser.pattern">自訂格式（Nginx $變數 / Apache %格式）</span>
+                  <input type="text" id="pt-pattern" placeholder='$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"'>
+                </label>
+                <label class="field">
+                  <span data-i18n="parser.sampleLine">範例日誌行</span>
+                  <textarea id="pt-line" rows="3" placeholder='203.0.113.42 - - [10/Dec/2026:05:12:03 +0000] "GET /posts/hello HTTP/2.0" 200 4192 "https://news.ycombinator.com/" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1"'></textarea>
+                </label>
+                <div>
+                  <button class="btn btn-primary btn-sm" id="btn-test-parser" data-i18n="parser.runTest">測試解析</button>
+                </div>
+                <pre class="code-out hidden" id="pt-output"></pre>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
-  <!-- Modal Host -->
+  <!-- Expanded 3D Globe Observatory Overlay (Click-to-expand + interactive distribution drill-down) -->
+  <div class="globe-overlay hidden" id="globe-overlay" role="dialog" aria-modal="true">
+    <div class="globe-overlay-shell">
+      <header class="globe-overlay-head">
+        <div class="globe-overlay-title">
+          <span class="brand-wordmark">Global Origin Atlas</span>
+          <span class="brand-star" aria-hidden="true">✦</span>
+          <span class="muted small" id="expanded-globe-summary"></span>
+        </div>
+        <div class="globe-overlay-controls">
+          <div class="range-tabs" id="globe-region-btns">
+            <button class="range-btn active" data-region="global" data-i18n="globe.global">全球</button>
+            <button class="range-btn" data-region="asia" data-i18n="globe.asia">亞洲</button>
+            <button class="range-btn" data-region="europe" data-i18n="globe.europe">歐洲</button>
+            <button class="range-btn" data-region="americas" data-i18n="globe.americas">美洲</button>
+          </div>
+          <button class="pill-glass" id="btn-exp-arcs" data-i18n="globe.arcs">連線弧光</button>
+          <button class="pill-glass" id="btn-exp-spin" data-i18n="globe.pause">暫停自轉</button>
+          <button class="pill-glass" id="btn-exp-close" aria-label="Close">✕</button>
+        </div>
+      </header>
+
+      <div class="globe-overlay-body">
+        <div class="globe-expanded-stage">
+          <canvas id="expanded-globe-canvas" class="globe-canvas"></canvas>
+          <div class="globe-tooltip hidden" id="expanded-globe-tooltip"></div>
+          <div class="globe-stage-hint muted small" data-i18n="globe.stageHint">拖曳旋轉 · 滾輪縮放 · 點擊光點展開該國分佈</div>
+        </div>
+        <aside class="globe-dist-drawer" id="globe-dist-drawer"></aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Modal Host (Server Form / SSH Import / Request Inspector) -->
   <div class="modal-backdrop hidden" id="modal-backdrop">
     <div class="modal" id="modal-box" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3 id="modal-title"></h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close" aria-label="Close">&times;</button>
+        <button class="pill-action" id="modal-close" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-footer" id="modal-footer"></div>
     </div>
   </div>
 
-  <!-- Toast Host -->
+  <!-- Toast Stack -->
   <div class="toast-stack" id="toast-stack"></div>
 
   <script src="/i18n.js" defer></script>
   <script src="/api.js" defer></script>
+  <script src="/world-geo.js" defer></script>
+  <script src="/globe.js" defer></script>
   <script src="/charts.js" defer></script>
   <script src="/servers.js" defer></script>
   <script src="/app.js" defer></script>

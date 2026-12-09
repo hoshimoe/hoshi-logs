@@ -1,11 +1,11 @@
 (() => {
   const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, countryFlag, statusBadgeClass, toast, openModal, closeModal } = window.API;
-  const { renderTimeline, renderBarList, renderClientMix, renderWorldMap } = window.Charts;
+  const { renderTimeline, renderBarList, renderClientMix } = window.Charts;
 
   const state = {
     tab: 'overview',
     servers: [],
-    selectedServer: '', // '' = All Servers
+    selectedServer: '',
     range: '24h',
     page: 0,
     pageSize: 50,
@@ -14,6 +14,13 @@
       q: '', ip: '', path: '', vhost: '', status: '', client_type: '', network: '', country: '',
     },
     stats: null,
+    geo: { countries: [], cities: [], total: 0 },
+    heroGlobe: null,
+    expandedGlobe: null,
+    globeOverlayOpen: false,
+    globeSelectedCountry: '',
+    globeArcsOn: true,
+    globeSpinOn: true,
   };
 
   function buildQueryParams(extra = {}) {
@@ -86,7 +93,7 @@
 
     const allPill = document.createElement('button');
     allPill.className = `server-pill ${state.selectedServer === '' ? 'active' : ''}`;
-    allPill.innerHTML = `<span>${escapeHtml(window.I18N.t('servers.all'))}</span><span class="mono small">(${state.servers.length})</span>`;
+    allPill.innerHTML = `<span>${escapeHtml(window.I18N.t('servers.all'))}</span><span class="mono small muted">${state.servers.length}</span>`;
     allPill.addEventListener('click', () => {
       state.selectedServer = '';
       state.page = 0;
@@ -110,13 +117,267 @@
     });
   }
 
+  // --- 3D Observatory Globe Lifecycle & Drill-down Drawer ---
+
+  function initHeroGlobe() {
+    const canvas = document.getElementById('hero-globe-canvas');
+    if (!canvas || state.heroGlobe) return;
+    state.heroGlobe = new window.ObservatoryGlobe(canvas, {
+      tooltipEl: document.getElementById('hero-globe-tooltip'),
+      compact: true,
+      allowZoom: false,
+      autoSpin: true,
+      onSelectCountry: (country) => openExpandedGlobe(country.country_code),
+      onExpand: (code) => openExpandedGlobe(code || ''),
+    });
+  }
+
+  function openExpandedGlobe(initialCountryCode = '') {
+    const overlay = document.getElementById('globe-overlay');
+    overlay.classList.remove('hidden');
+    state.globeOverlayOpen = true;
+    state.globeSelectedCountry = (initialCountryCode || '').toUpperCase();
+
+    if (!state.expandedGlobe) {
+      state.expandedGlobe = new window.ObservatoryGlobe(document.getElementById('expanded-globe-canvas'), {
+        tooltipEl: document.getElementById('expanded-globe-tooltip'),
+        compact: false,
+        allowZoom: true,
+        autoSpin: state.globeSpinOn,
+        onSelectCountry: (country) => selectCountryInExpandedGlobe(country.country_code),
+      });
+    }
+    state.expandedGlobe.setData(state.geo.countries, state.geo.cities);
+    state.expandedGlobe.setShowArcs(state.globeArcsOn);
+    state.expandedGlobe.setAutoSpin(state.globeSpinOn);
+
+    updateExpandedGlobeSummary();
+    if (state.globeSelectedCountry) {
+      selectCountryInExpandedGlobe(state.globeSelectedCountry);
+    } else {
+      state.expandedGlobe.setSelectedCountry('');
+      renderGlobalDistributionDrawer();
+    }
+  }
+
+  function closeExpandedGlobe() {
+    document.getElementById('globe-overlay').classList.add('hidden');
+    state.globeOverlayOpen = false;
+  }
+
+  function updateExpandedGlobeSummary() {
+    const countries = state.geo.countries || [];
+    const el = document.getElementById('expanded-globe-summary');
+    if (el) {
+      el.textContent = `${countries.length} ${window.I18N.t('kpi.subCountries')} · ${fmtNum(state.geo.total)} reqs`;
+    }
+  }
+
+  function renderGlobalDistributionDrawer() {
+    const drawer = document.getElementById('globe-dist-drawer');
+    const countries = state.geo.countries || [];
+    const total = state.geo.total || 0;
+    drawer.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'dist-section';
+    head.innerHTML = `<span class="editorial-kicker">${escapeHtml(window.I18N.t('globe.kicker'))}</span><h4>${escapeHtml(window.I18N.t('globe.topOrigins'))} (${countries.length})</h4>`;
+    drawer.appendChild(head);
+
+    if (countries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'status-box muted';
+      empty.textContent = window.I18N.t('globe.noGeo');
+      drawer.appendChild(empty);
+      return;
+    }
+
+    const listHost = document.createElement('div');
+    drawer.appendChild(listHost);
+    renderBarList(
+      listHost,
+      countries.map((c) => ({ name: c.country || c.country_code, count: c.count, raw: c })),
+      {
+        fillClass: 'gold',
+        labelFn: (it) => {
+          const r = it.raw;
+          return `${countryFlag(r.country_code)} ${escapeHtml(r.country || r.country_code)} <span class="mono muted small">${escapeHtml(r.country_code)}</span>`;
+        },
+        valFn: (it) => {
+          const pct = total > 0 ? ((it.count / total) * 100).toFixed(1) : '0.0';
+          return `${fmtNum(it.count)} · ${pct}%`;
+        },
+        onClick: (it) => selectCountryInExpandedGlobe(it.raw.country_code),
+      }
+    );
+  }
+
+  async function selectCountryInExpandedGlobe(code) {
+    const cc = (code || '').toUpperCase();
+    state.globeSelectedCountry = cc;
+    if (state.expandedGlobe) {
+      state.expandedGlobe.setSelectedCountry(cc);
+    }
+
+    const drawer = document.getElementById('globe-dist-drawer');
+    drawer.innerHTML = `<div class="muted small">Loading ${escapeHtml(cc)} distribution...</div>`;
+
+    try {
+      const detail = await request('/api/geo/detail?' + buildQueryParams({ country: cc }));
+      renderCountryDetailDrawer(detail);
+    } catch (err) {
+      drawer.innerHTML = `<div class="server-error">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderCountryDetailDrawer(d) {
+    const drawer = document.getElementById('globe-dist-drawer');
+    drawer.innerHTML = '';
+
+    const backRow = document.createElement('div');
+    backRow.className = 'dist-back-row';
+    const backBtn = document.createElement('button');
+    backBtn.className = 'link-btn';
+    backBtn.textContent = window.I18N.t('globe.allCountries');
+    backBtn.addEventListener('click', () => {
+      state.globeSelectedCountry = '';
+      if (state.expandedGlobe) {
+        state.expandedGlobe.setSelectedCountry('');
+        state.expandedGlobe.resetView();
+      }
+      renderGlobalDistributionDrawer();
+    });
+
+    const filterBtn = document.createElement('button');
+    filterBtn.className = 'pill-action';
+    filterBtn.textContent = window.I18N.t('globe.filterCountry');
+    filterBtn.addEventListener('click', () => {
+      closeExpandedGlobe();
+      applyQuickFilter('country', d.country_code);
+    });
+    backRow.append(backBtn, filterBtn);
+    drawer.appendChild(backRow);
+
+    const head = document.createElement('div');
+    head.className = 'dist-country-head';
+    head.innerHTML = `
+      <span class="dist-flag">${countryFlag(d.country_code)}</span>
+      <div>
+        <div class="dist-country-name">${escapeHtml(d.country || d.country_code)}</div>
+        <div class="mono small muted">${escapeHtml(d.country_code)} · ${fmtBytes(d.total_bytes)}</div>
+      </div>`;
+    drawer.appendChild(head);
+
+    const botPct = d.total_requests > 0 ? ((d.bot_count / d.total_requests) * 100).toFixed(1) : '0.0';
+    const errPct = d.total_requests > 0 ? ((d.error_count / d.total_requests) * 100).toFixed(1) : '0.0';
+    const kpi = document.createElement('div');
+    kpi.className = 'dist-kpi-mini';
+    kpi.innerHTML = `
+      <div class="metric-cell"><span class="metric-label">${escapeHtml(window.I18N.t('kpi.requests'))}</span><span class="metric-val">${fmtNum(d.total_requests)}</span></div>
+      <div class="metric-cell"><span class="metric-label">${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</span><span class="metric-val">${fmtNum(d.unique_ips)}</span></div>
+      <div class="metric-cell"><span class="metric-label">Bot / Err</span><span class="metric-val">${botPct}%</span><span class="metric-sub">${errPct}% err</span></div>`;
+    drawer.appendChild(kpi);
+
+    // Cities / Regions
+    if (d.cities && d.cities.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'dist-section';
+      sec.innerHTML = `<h4>${escapeHtml(window.I18N.t('globe.cities'))}</h4>`;
+      const host = document.createElement('div');
+      renderBarList(
+        host,
+        d.cities.map((c) => {
+          const label = (c.city && c.region && c.city !== c.region)
+            ? `${c.city}, ${c.region}`
+            : (c.city || c.region || d.country);
+          return { name: label, count: c.count, raw: c };
+        }),
+        {
+          fillClass: 'gold',
+          valFn: (it) => `${fmtNum(it.count)} · ${fmtNum(it.raw.unique_ips)} IP`,
+          onClick: (it) => {
+            if (state.expandedGlobe && (it.raw.lat || it.raw.lon)) {
+              state.expandedGlobe.flyTo(it.raw.lat, it.raw.lon);
+            }
+          },
+        }
+      );
+      sec.appendChild(host);
+      drawer.appendChild(sec);
+    }
+
+    // Client composition
+    if (d.top_client_types && d.top_client_types.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'dist-section';
+      sec.innerHTML = `<h4>${escapeHtml(window.I18N.t('globe.clients'))}</h4>`;
+      const host = document.createElement('div');
+      renderClientMix(host, d.top_client_types, (ct) => {
+        closeExpandedGlobe();
+        state.filters.country = d.country_code;
+        applyQuickFilter('client_type', ct);
+      });
+      sec.appendChild(host);
+      drawer.appendChild(sec);
+    }
+
+    // Receiving servers
+    if (d.by_server && d.by_server.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'dist-section';
+      sec.innerHTML = `<h4>${escapeHtml(window.I18N.t('globe.servers'))}</h4>`;
+      const host = document.createElement('div');
+      renderBarList(
+        host,
+        d.by_server.map((s) => ({ name: s.server_name, count: s.count, bytes: s.bytes })),
+        { valFn: (it) => `${fmtNum(it.count)} · ${fmtBytes(it.bytes)}` }
+      );
+      sec.appendChild(host);
+      drawer.appendChild(sec);
+    }
+
+    // Top ASN / Orgs
+    if (d.top_orgs && d.top_orgs.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'dist-section';
+      sec.innerHTML = `<h4>${escapeHtml(window.I18N.t('globe.orgs'))}</h4>`;
+      const host = document.createElement('div');
+      renderBarList(host, d.top_orgs, {
+        fillClass: 'bot',
+        labelFn: (it) => `${escapeHtml(it.name)} ${it.extra ? `<span class="badge badge-subtle mono">${escapeHtml(it.extra)}</span>` : ''}`,
+      });
+      sec.appendChild(host);
+      drawer.appendChild(sec);
+    }
+
+    // Top Paths
+    if (d.top_paths && d.top_paths.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'dist-section';
+      sec.innerHTML = `<h4>${escapeHtml(window.I18N.t('globe.paths'))}</h4>`;
+      const host = document.createElement('div');
+      renderBarList(host, d.top_paths, {
+        onClick: (it) => {
+          closeExpandedGlobe();
+          state.filters.country = d.country_code;
+          applyQuickFilter('path', it.name);
+        },
+      });
+      sec.appendChild(host);
+      drawer.appendChild(sec);
+    }
+  }
+
+  // --- Data Loaders ---
+
   async function loadServers() {
     try {
       const res = await request('/api/servers');
       state.servers = res.servers || [];
       renderServerPills();
       const emptyHero = document.getElementById('onboarding-banner');
-      emptyHero.classList.toggle('hidden', state.servers.length > 0 || state.tab === 'servers' || state.tab === 'settings');
+      const showOnboard = state.servers.length === 0 && ['overview', 'attribution', 'requests'].includes(state.tab);
+      emptyHero.classList.toggle('hidden', !showOnboard);
       if (state.tab === 'servers') {
         window.ServersUI.renderServerCards(document.getElementById('server-cards'), state.servers, reloadAll);
       }
@@ -125,58 +386,116 @@
     }
   }
 
-  async function loadStats() {
+  async function loadStatsAndGeo() {
     try {
-      const stats = await request('/api/stats?' + buildQueryParams());
+      const qs = buildQueryParams();
+      const [stats, geo] = await Promise.all([
+        request('/api/stats?' + qs),
+        request('/api/geo?' + qs),
+      ]);
       state.stats = stats;
+      state.geo = {
+        countries: (geo && geo.countries) || [],
+        cities: (geo && geo.cities) || [],
+        total: (geo && geo.total) || 0,
+      };
       renderOverview(stats);
       renderAttribution(stats);
+      syncGlobes();
     } catch (err) {
       toast(err.message, 'error');
+    }
+  }
+
+  function syncGlobes() {
+    const countries = state.geo.countries || [];
+    const cities = state.geo.cities || [];
+    const meta = document.getElementById('hero-globe-meta');
+    if (meta) {
+      meta.textContent = countries.length > 0
+        ? `${countries.length} ${window.I18N.t('kpi.subCountries')} · ${fmtNum(state.geo.total)} reqs`
+        : window.I18N.t('empty.noData');
+    }
+    if (state.heroGlobe) {
+      state.heroGlobe.setData(countries, cities);
+    }
+    if (state.expandedGlobe) {
+      state.expandedGlobe.setData(countries, cities);
+      if (state.globeOverlayOpen) {
+        updateExpandedGlobeSummary();
+        if (state.globeSelectedCountry) {
+          selectCountryInExpandedGlobe(state.globeSelectedCountry);
+        } else {
+          renderGlobalDistributionDrawer();
+        }
+      }
+    }
+
+    // Hero Top Origins preview list
+    const previewHost = document.getElementById('hero-origins-list');
+    if (previewHost) {
+      if (countries.length === 0) {
+        previewHost.innerHTML = `<div class="muted small">${escapeHtml(window.I18N.t('globe.noGeo'))}</div>`;
+      } else {
+        const total = state.geo.total || 1;
+        renderBarList(
+          previewHost,
+          countries.slice(0, 5).map((c) => ({ name: c.country || c.country_code, count: c.count, raw: c })),
+          {
+            fillClass: 'gold',
+            labelFn: (it) => `${countryFlag(it.raw.country_code)} ${escapeHtml(it.name)}`,
+            valFn: (it) => `${fmtNum(it.count)} · ${((it.count / total) * 100).toFixed(1)}%`,
+            onClick: (it) => {
+              if (state.heroGlobe) state.heroGlobe.flyTo(it.raw.lat, it.raw.lon);
+              openExpandedGlobe(it.raw.country_code);
+            },
+          }
+        );
+      }
     }
   }
 
   function renderOverview(s) {
     const errRate = s.total_requests > 0 ? ((s.error_count / s.total_requests) * 100).toFixed(1) : '0.0';
     const botRate = s.total_requests > 0 ? ((s.bot_count / s.total_requests) * 100).toFixed(1) : '0.0';
+    const activeSrvs = (s.by_server || []).length;
+    const resolvedCountries = (state.geo.countries || []).length;
+
+    document.getElementById('hero-total-requests').textContent = fmtNum(s.total_requests);
+    document.getElementById('hero-total-sub').textContent = `${activeSrvs} ${window.I18N.t('kpi.subServers')} · ${resolvedCountries} ${window.I18N.t('kpi.subCountries')}`;
 
     document.getElementById('kpi-grid').innerHTML = `
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.requests'))}</div>
-        <div class="kpi-value">${fmtNum(s.total_requests)}</div>
-        <div class="kpi-sub">${(s.by_server || []).length} ${escapeHtml(window.I18N.t('kpi.subServers'))}</div>
+      <div class="metric-cell">
+        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</span>
+        <span class="metric-val">${fmtNum(s.unique_ips)}</span>
+        <span class="metric-sub">${resolvedCountries} ${escapeHtml(window.I18N.t('kpi.subCountries'))}</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</div>
-        <div class="kpi-value">${fmtNum(s.unique_ips)}</div>
-        <div class="kpi-sub">${(s.top_countries || []).filter((c) => c.extra).length} ${escapeHtml(window.I18N.t('kpi.subCountries'))}</div>
+      <div class="metric-cell">
+        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.bandwidth'))}</span>
+        <span class="metric-val">${fmtBytes(s.total_bytes)}</span>
+        <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subBytes'))}</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.bandwidth'))}</div>
-        <div class="kpi-value">${fmtBytes(s.total_bytes)}</div>
-        <div class="kpi-sub">${escapeHtml(window.I18N.t('kpi.subBytes'))}</div>
+      <div class="metric-cell">
+        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.errorRate'))}</span>
+        <span class="metric-val">${errRate}%</span>
+        <span class="metric-sub">${fmtNum(s.error_count)} ${escapeHtml(window.I18N.t('kpi.subErrors'))}</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.errorRate'))}</div>
-        <div class="kpi-value">${errRate}%</div>
-        <div class="kpi-sub">${fmtNum(s.error_count)} ${escapeHtml(window.I18N.t('kpi.subErrors'))}</div>
+      <div class="metric-cell">
+        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.botShare'))}</span>
+        <span class="metric-val">${botRate}%</span>
+        <span class="metric-sub">${fmtNum(s.bot_count)} ${escapeHtml(window.I18N.t('kpi.subBots'))}</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.botShare'))}</div>
-        <div class="kpi-value">${botRate}%</div>
-        <div class="kpi-sub">${fmtNum(s.bot_count)} ${escapeHtml(window.I18N.t('kpi.subBots'))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">${escapeHtml(window.I18N.t('kpi.latency'))}</div>
-        <div class="kpi-value">${s.avg_req_time_ms > 0 ? Math.round(s.avg_req_time_ms) + ' ms' : '—'}</div>
-        <div class="kpi-sub">${escapeHtml(window.I18N.t('kpi.subLatency'))}</div>
+      <div class="metric-cell">
+        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.latency'))}</span>
+        <span class="metric-val">${s.avg_req_time_ms > 0 ? Math.round(s.avg_req_time_ms) + ' ms' : '—'}</span>
+        <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subLatency'))}</span>
       </div>`;
 
     renderTimeline(document.getElementById('chart-timeline'), s.time_series, s.bucket_seconds);
 
     renderBarList(
       document.getElementById('chart-by-server'),
-      (s.by_server || []).map((x) => ({ name: x.server_name, count: x.count, id: x.server_id, bytes: x.bytes, errors: x.error_count })),
+      (s.by_server || []).map((x) => ({ name: x.server_name, count: x.count, id: x.server_id, bytes: x.bytes })),
       {
         valFn: (it) => `${fmtNum(it.count)} · ${fmtBytes(it.bytes)}`,
         onClick: (it) => { state.selectedServer = it.id; renderServerPills(); refreshActiveTab(); },
@@ -199,6 +518,7 @@
     });
 
     renderBarList(document.getElementById('chart-vhosts'), s.top_vhosts, {
+      fillClass: 'gold',
       onClick: (it) => applyQuickFilter('vhost', it.name),
     });
 
@@ -236,30 +556,7 @@
       labelFn: (it) => `${escapeHtml(it.name)} ${it.extra ? `<span class="badge badge-subtle mono">${escapeHtml(it.extra)}</span>` : ''}`,
     });
     renderBarList(document.getElementById('chart-os'), s.top_os, {});
-    renderBarList(document.getElementById('chart-browsers'), s.top_browsers, {});
-  }
-
-  async function loadMap() {
-    try {
-      const res = await request('/api/geo?' + buildQueryParams());
-      const countries = res.countries || [];
-      document.getElementById('map-summary').textContent = `${countries.length} countries · ${fmtNum(res.total)} geolocated requests`;
-      renderWorldMap(document.getElementById('world-map-host'), countries, (cc) => {
-        applyQuickFilter('country', cc);
-        switchTab('requests');
-      });
-      renderBarList(
-        document.getElementById('map-country-table'),
-        countries.map((c) => ({ name: c.country || c.country_code, count: c.count, code: c.country_code, ips: c.unique_ips })),
-        {
-          labelFn: (it) => `${countryFlag(it.code)} ${escapeHtml(it.name)} <span class="mono muted small">${escapeHtml(it.code)}</span>`,
-          valFn: (it) => `${fmtNum(it.count)} reqs · ${fmtNum(it.ips)} IPs`,
-          onClick: (it) => { applyQuickFilter('country', it.code); switchTab('requests'); },
-        }
-      );
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    renderBarList(document.getElementById('chart-browsers'), s.top_browsers, { fillClass: 'gold' });
   }
 
   async function loadRequests() {
@@ -365,9 +662,9 @@
 
   function switchTab(tab) {
     state.tab = tab;
-    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
+    document.querySelectorAll('.nav-link').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
-    const showContext = ['overview', 'attribution', 'map', 'requests'].includes(tab);
+    const showContext = ['overview', 'attribution', 'requests'].includes(tab);
     document.getElementById('context-bar').classList.toggle('hidden', !showContext);
     if (!showContext) document.getElementById('filter-drawer').classList.add('hidden');
     document.getElementById('onboarding-banner').classList.toggle('hidden', state.servers.length > 0 || !showContext);
@@ -378,10 +675,7 @@
     switch (state.tab) {
       case 'overview':
       case 'attribution':
-        await loadStats();
-        break;
-      case 'map':
-        await loadMap();
+        await loadStatsAndGeo();
         break;
       case 'requests':
         await loadRequests();
@@ -418,7 +712,7 @@
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'sync_finished' || msg.type === 'tail_batch' || msg.type === 'tail_started' || msg.type === 'tail_stopped') {
+        if (['sync_finished', 'tail_batch', 'tail_started', 'tail_stopped'].includes(msg.type)) {
           clearTimeout(refreshTimer);
           refreshTimer = setTimeout(() => { reloadAll(); }, 500);
         }
@@ -426,23 +720,33 @@
     };
   }
 
+  function applyTheme(scheme) {
+    document.documentElement.setAttribute('data-color-scheme', scheme);
+    const btn = document.getElementById('btn-theme');
+    if (btn) btn.textContent = scheme === 'dark' ? '☀' : '☾';
+  }
+
   function initTheme() {
     const saved = localStorage.getItem('hoshi_logs_theme');
     const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const theme = saved || (prefersDark ? 'dark' : 'light');
-    document.documentElement.setAttribute('data-theme', theme);
+    applyTheme(saved || (prefersDark ? 'dark' : 'light'));
   }
 
   function bindEvents() {
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
+    document.getElementById('brand-home').addEventListener('click', (ev) => {
+      ev.preventDefault();
+      switchTab('overview');
+    });
+
+    document.querySelectorAll('.nav-link').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
     });
 
-    document.querySelectorAll('#range-buttons .seg-btn').forEach((btn) => {
+    document.querySelectorAll('#range-buttons .range-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.range = btn.getAttribute('data-range');
         state.page = 0;
-        document.querySelectorAll('#range-buttons .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('#range-buttons .range-btn').forEach((b) => b.classList.toggle('active', b === btn));
         refreshActiveTab();
       });
     });
@@ -469,6 +773,48 @@
     document.getElementById('btn-refresh').addEventListener('click', () => reloadAll());
     document.getElementById('btn-refresh-runs').addEventListener('click', () => loadSyncRuns());
 
+    // 3D Globe Controls
+    document.getElementById('btn-expand-globe').addEventListener('click', () => openExpandedGlobe(''));
+    document.getElementById('btn-open-globe-dist').addEventListener('click', () => openExpandedGlobe(''));
+    document.getElementById('btn-hero-reset').addEventListener('click', () => {
+      if (state.heroGlobe) state.heroGlobe.resetView();
+    });
+    document.getElementById('btn-hero-spin').addEventListener('click', (ev) => {
+      state.globeSpinOn = !state.globeSpinOn;
+      if (state.heroGlobe) state.heroGlobe.setAutoSpin(state.globeSpinOn);
+      if (state.expandedGlobe) state.expandedGlobe.setAutoSpin(state.globeSpinOn);
+      const key = state.globeSpinOn ? 'globe.pause' : 'globe.spin';
+      ev.currentTarget.textContent = window.I18N.t(key);
+      document.getElementById('btn-exp-spin').textContent = window.I18N.t(key);
+    });
+    document.getElementById('btn-exp-spin').addEventListener('click', () => {
+      document.getElementById('btn-hero-spin').click();
+    });
+    document.getElementById('btn-exp-arcs').addEventListener('click', (ev) => {
+      state.globeArcsOn = !state.globeArcsOn;
+      if (state.heroGlobe) state.heroGlobe.setShowArcs(state.globeArcsOn);
+      if (state.expandedGlobe) state.expandedGlobe.setShowArcs(state.globeArcsOn);
+      ev.currentTarget.style.opacity = state.globeArcsOn ? '1' : '0.5';
+    });
+    document.getElementById('btn-exp-close').addEventListener('click', closeExpandedGlobe);
+    document.getElementById('globe-overlay').addEventListener('click', (ev) => {
+      if (ev.target.id === 'globe-overlay') closeExpandedGlobe();
+    });
+
+    document.querySelectorAll('#globe-region-btns .range-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const reg = btn.getAttribute('data-region');
+        document.querySelectorAll('#globe-region-btns .range-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        const preset = window.GLOBE_REGIONS && window.GLOBE_REGIONS[reg];
+        if (preset && state.expandedGlobe) {
+          state.globeSelectedCountry = '';
+          state.expandedGlobe.setSelectedCountry('');
+          state.expandedGlobe.flyTo(preset.lat, preset.lon);
+          renderGlobalDistributionDrawer();
+        }
+      });
+    });
+
     document.getElementById('btn-sync-all').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
@@ -490,9 +836,9 @@
     });
 
     document.getElementById('btn-theme').addEventListener('click', () => {
-      const cur = document.documentElement.getAttribute('data-theme');
+      const cur = document.documentElement.getAttribute('data-color-scheme');
       const next = cur === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
+      applyTheme(next);
       localStorage.setItem('hoshi_logs_theme', next);
     });
 
@@ -504,6 +850,7 @@
       if (state.stats) {
         renderOverview(state.stats);
         renderAttribution(state.stats);
+        syncGlobes();
       }
     });
 
@@ -579,7 +926,10 @@
       if (ev.target.id === 'modal-backdrop') closeModal();
     });
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') closeModal();
+      if (ev.key === 'Escape') {
+        closeModal();
+        closeExpandedGlobe();
+      }
     });
   }
 
@@ -587,6 +937,7 @@
     initTheme();
     window.I18N.apply();
     bindEvents();
+    initHeroGlobe();
     try {
       const h = await request('/api/health');
       document.getElementById('app-version').textContent = h.version || 'dev';
