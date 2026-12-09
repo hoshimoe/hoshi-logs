@@ -422,10 +422,16 @@ func (s *Server) handleSyncServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
+	trigger := strings.TrimSpace(r.URL.Query().Get("trigger"))
+	switch trigger {
+	case "focus", "poll", "startup", "cli":
+	default:
+		trigger = "manual"
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	runs := s.syncer.SyncAll(ctx, "manual")
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	runs := s.syncer.SyncAll(ctx, trigger)
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "trigger": trigger})
 }
 
 func (s *Server) handleTailStart(w http.ResponseWriter, r *http.Request) {
@@ -817,8 +823,9 @@ func parseFilter(r *http.Request) storage.QueryFilter {
 
 	stPos, stExcl := splitFilterValues(q["status"])
 	if len(stPos) > 0 {
-		if strings.HasSuffix(strings.ToLower(stPos[0]), "xx") {
-			f.StatusClass = strings.ToLower(stPos[0])
+		low := strings.ToLower(stPos[0])
+		if strings.HasSuffix(low, "xx") || low == "err" || low == "error" || low == "errors" || low == "4xx+5xx" {
+			f.StatusClass = low
 		} else {
 			f.Status, _ = strconv.Atoi(stPos[0])
 		}

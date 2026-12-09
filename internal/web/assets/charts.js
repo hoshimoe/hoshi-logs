@@ -2,14 +2,20 @@
   const { escapeHtml, fmtNum, fmtBytes, fmtShortTime, fmtTime } = window.API;
 
   const CLIENT_COLORS = {
-    human: '#6f85e8',
-    ai_bot: '#d9a44c',
-    search_bot: '#43a87b',
-    seo_bot: '#a87ce8',
+    human: 'var(--accent)',
+    ai_bot: 'var(--gold)',
+    search_bot: 'var(--ok)',
+    seo_bot: 'var(--bot)',
     cli: '#3b9eb3',
     monitor: '#7e8fa6',
-    bot: '#cf5e52',
+    bot: 'var(--seal)',
     empty: '#868d9e',
+    Asia: 'var(--accent)',
+    Americas: 'var(--gold)',
+    Europe: 'var(--bot)',
+    Oceania: 'var(--ok)',
+    Africa: 'var(--seal)',
+    Other: '#868d9e',
   };
 
   function emptyState(el) {
@@ -183,12 +189,32 @@
       row.innerHTML = `
         <div class="bar-meta">
           <span class="bar-label" title="${escapeHtml(it.name || '')}">${label}</span>
-          <span class="bar-val">${valText}</span>
+          <span class="bar-right">
+            <span class="bar-val">${valText}</span>
+            ${opts.onExclude ? `<button type="button" class="bar-exclude" title="${escapeHtml(window.I18N.t('action.exclude'))}">⊘</button>` : ''}
+          </span>
         </div>
         <div class="bar-track"><div class="bar-fill ${fillClass}"></div></div>`;
       row.querySelector('.bar-fill').style.width = `${pct}%`;
+      if (opts.onExclude) {
+        const exBtn = row.querySelector('.bar-exclude');
+        exBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          opts.onExclude(it);
+        });
+      }
+      if (opts.onHover) {
+        row.addEventListener('mouseenter', () => opts.onHover(it));
+        row.addEventListener('mouseleave', () => opts.onHover(null));
+      }
       if (opts.onClick) {
-        row.addEventListener('click', () => opts.onClick(it));
+        row.addEventListener('click', (ev) => {
+          if (ev.altKey && opts.onExclude) {
+            opts.onExclude(it);
+            return;
+          }
+          opts.onClick(it);
+        });
       }
       list.appendChild(row);
     });

@@ -320,11 +320,11 @@ func (m *Manager) syncSource(
 
 	var targets []sshconn.FileMeta
 	if meta.IsDir {
-		entries, err := activeFS.ListDir(src.Path)
+		discovered, err := discoverDirFiles(ctx, activeFS, src.Path, src.Recursive, 8)
 		if err != nil {
 			return 0, 0, 0, 0, 0, fmt.Errorf("source %q list %s: %w", src.Name, src.Path, err)
 		}
-		for _, e := range entries {
+		for _, e := range discovered {
 			if e.IsDir {
 				continue
 			}
@@ -815,6 +815,49 @@ func (m *Manager) RunScheduler(ctx context.Context) {
 }
 
 // --- Compression & Glob helpers ---
+
+func discoverDirFiles(ctx context.Context, fs sshconn.LogFS, rootPath string, recursive bool, maxDepth int) ([]sshconn.FileMeta, error) {
+	if !recursive {
+		return fs.ListDir(rootPath)
+	}
+	if walker, ok := fs.(sshconn.FastRecursiveWalker); ok {
+		return walker.WalkFiles(rootPath, maxDepth)
+	}
+	// Generic BFS walk over SFTP/LogFS with depth & cycle guard.
+	type queueItem struct {
+		dir   string
+		depth int
+	}
+	visited := map[string]bool{rootPath: true}
+	queue := []queueItem{{dir: rootPath, depth: 0}}
+	var files []sshconn.FileMeta
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return files, ctx.Err()
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		entries, err := fs.ListDir(cur.dir)
+		if err != nil {
+			if cur.depth == 0 {
+				return nil, err
+			}
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir {
+				if cur.depth < maxDepth && !visited[e.Path] {
+					visited[e.Path] = true
+					queue = append(queue, queueItem{dir: e.Path, depth: cur.depth + 1})
+				}
+				continue
+			}
+			files = append(files, e)
+		}
+	}
+	return files, nil
+}
 
 func compressedExt(p string) string {
 	lower := strings.ToLower(p)

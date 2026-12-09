@@ -1,15 +1,17 @@
 <!DOCTYPE html>
-<html lang="zh-TW" data-color-scheme="dark">
+<html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hoshi Logs — Celestial Multi-Server Access Observatory</title>
+  <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- Atmospheric backdrop (Celestia blooms, night stars, whisper paper grain) -->
+  <!-- Atmospheric backdrop (Celestia blooms, rotating astrolabe, night stars, whisper paper grain) -->
   <div class="backdrop" aria-hidden="true">
     <div class="backdrop-bloom"></div>
+    <div class="backdrop-astrolabe"></div>
     <div class="backdrop-stars"></div>
     <div class="backdrop-grain"></div>
   </div>
@@ -43,14 +45,78 @@
               <span class="btn-label" data-i18n="action.syncAll">同步全部</span>
             </button>
             <span class="capsule-sep"></span>
-            <select id="lang-select" class="capsule-select" aria-label="Language">
-              <option value="zh-TW">繁中</option>
-              <option value="zh-CN">简中</option>
-              <option value="en">EN</option>
-              <option value="ja">日本語</option>
-            </select>
+
+            <!-- 6 Hoshi Bloom Palette Swatches (exact Hoshiki Celestia palette dock) -->
+            <div class="bloom-dock">
+              <div class="bloom-swatches" role="radiogroup" aria-label="Color Palette" id="bloom-swatches">
+                <button type="button" class="bloom-dot" data-bloom-opt="astral" aria-checked="true" title="星穹 Astral"></button>
+                <button type="button" class="bloom-dot" data-bloom-opt="lilac" aria-checked="false" title="暮紫 Lilac"></button>
+                <button type="button" class="bloom-dot" data-bloom-opt="rose" aria-checked="false" title="緋櫻 Rose"></button>
+                <button type="button" class="bloom-dot" data-bloom-opt="sky" aria-checked="false" title="晴空 Sky"></button>
+                <button type="button" class="bloom-dot" data-bloom-opt="peach" aria-checked="false" title="朝霞 Peach"></button>
+                <button type="button" class="bloom-dot" data-bloom-opt="mint" aria-checked="false" title="翠微 Mint"></button>
+              </div>
+              <span class="bloom-label" id="bloom-active-label">星穹</span>
+            </div>
+            <span class="capsule-sep bloom-sep"></span>
+
+            <!-- Custom Frosted Glass Language Popover -->
+            <div class="popover-host" id="lang-popover">
+              <button type="button" class="capsule-btn popover-trigger" id="btn-lang-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Language">
+                <span id="lang-trigger-label">繁中</span>
+                <svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="glass-menu hidden" id="lang-menu" role="menu">
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-lang-opt="zh-TW"><span>繁體中文</span><span class="menu-dot" aria-hidden="true"></span></button>
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-lang-opt="zh-CN"><span>简体中文</span><span class="menu-dot" aria-hidden="true"></span></button>
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-lang-opt="en"><span>English</span><span class="menu-dot" aria-hidden="true"></span></button>
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-lang-opt="ja"><span>日本語</span><span class="menu-dot" aria-hidden="true"></span></button>
+              </div>
+            </div>
             <span class="capsule-sep"></span>
-            <button class="capsule-btn icon-only" id="btn-theme" title="Toggle Day / Night">☾</button>
+
+            <!-- Custom Frosted Glass 3-Way Appearance Popover (Light / Dark / System + Palette) -->
+            <div class="popover-host" id="mode-popover">
+              <button type="button" class="capsule-btn popover-trigger appearance-trigger" id="btn-mode-trigger" data-color-mode="auto" aria-haspopup="menu" aria-expanded="false" title="選擇外觀">
+                <span class="appearance-glyphs" aria-hidden="true">
+                  <svg class="appearance-glyph glyph-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+                  <svg class="appearance-glyph glyph-dark" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+                  <svg class="appearance-glyph glyph-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path class="glyph-fill" d="M12 3a9 9 0 0 0 0 18z"/></svg>
+                </span>
+                <span class="mode-trigger-label" id="mode-trigger-label" data-i18n="mode.auto">跟隨系統</span>
+                <svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="glass-menu appearance-menu hidden" id="mode-menu" role="menu">
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-mode-opt="light">
+                  <span class="menu-item-lead"><svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg><span data-i18n="mode.light">日間</span></span>
+                  <span class="menu-check">✓</span>
+                </button>
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-mode-opt="dark">
+                  <span class="menu-item-lead"><svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg><span data-i18n="mode.dark">夜間</span></span>
+                  <span class="menu-check">✓</span>
+                </button>
+                <button type="button" class="glass-menu-item" role="menuitemradio" data-mode-opt="auto">
+                  <span class="menu-item-lead"><svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path class="glyph-fill" d="M12 3a9 9 0 0 0 0 18z"/></svg><span data-i18n="mode.auto">跟隨系統</span></span>
+                  <span class="menu-check">✓</span>
+                </button>
+                <div class="appearance-blooms">
+                  <div class="appearance-blooms-head">
+                    <span class="appearance-blooms-title" data-i18n="bloom.palette">星穹配色</span>
+                    <span class="bloom-label" id="menu-bloom-label">星穹</span>
+                  </div>
+                  <div class="bloom-swatches" role="radiogroup" aria-label="Color Palette" id="menu-bloom-swatches">
+                    <button type="button" class="bloom-dot" data-bloom-opt="astral" aria-checked="true" title="星穹 Astral"></button>
+                    <button type="button" class="bloom-dot" data-bloom-opt="lilac" aria-checked="false" title="暮紫 Lilac"></button>
+                    <button type="button" class="bloom-dot" data-bloom-opt="rose" aria-checked="false" title="緋櫻 Rose"></button>
+                    <button type="button" class="bloom-dot" data-bloom-opt="sky" aria-checked="false" title="晴空 Sky"></button>
+                    <button type="button" class="bloom-dot" data-bloom-opt="peach" aria-checked="false" title="朝霞 Peach"></button>
+                    <button type="button" class="bloom-dot" data-bloom-opt="mint" aria-checked="false" title="翠微 Mint"></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <span class="capsule-sep"></span>
+            <button type="button" class="capsule-btn icon-only" id="btn-shortcuts" title="Keyboard shortcuts (?)">?</button>
           </div>
         </div>
       </div>
@@ -61,6 +127,11 @@
       <section class="scope-ribbon" id="context-bar">
         <div class="server-pills" id="server-pills"></div>
         <div class="scope-right">
+          <div class="quick-search-wrap">
+            <input type="text" id="quick-search" class="quick-search-input" placeholder="搜尋路徑、IP、UA..." aria-label="Quick search">
+            <kbd class="kbd-hint">/</kbd>
+            <button class="quick-search-clear hidden" id="btn-quick-search-clear" aria-label="Clear search">&times;</button>
+          </div>
           <div class="range-tabs" id="range-buttons">
             <button class="range-btn" data-range="1h">1h</button>
             <button class="range-btn" data-range="6h">6h</button>
@@ -70,12 +141,20 @@
             <button class="range-btn" data-range="all" data-i18n="range.all">全部</button>
           </div>
           <button class="pill-action" id="btn-toggle-filters" data-i18n="action.filters">篩選</button>
-          <button class="pill-action" id="btn-refresh" title="Refresh">↻</button>
+          <button class="pill-action" id="btn-refresh" title="Refresh (R)">↻</button>
         </div>
       </section>
 
       <!-- Collapsible Filter Bar -->
       <section class="glass-panel filter-drawer hidden" id="filter-drawer">
+        <div class="preset-row">
+          <span class="muted small" data-i18n="filter.presets">快速視圖：</span>
+          <button type="button" class="pill-action preset-btn" data-preset="errors" data-i18n="preset.errors">僅錯誤 (4xx/5xx)</button>
+          <button type="button" class="pill-action preset-btn" data-preset="humans" data-i18n="preset.humans">僅人類訪客</button>
+          <button type="button" class="pill-action preset-btn" data-preset="bots" data-i18n="preset.bots">僅爬蟲／自動化</button>
+          <button type="button" class="pill-action preset-btn" data-preset="ai_bots" data-i18n="preset.aiBots">僅 AI 爬蟲</button>
+          <button type="button" class="pill-action preset-btn" data-preset="cloud" data-i18n="preset.cloud">僅雲端／VPS</button>
+        </div>
         <div class="filter-grid">
           <label class="field">
             <span data-i18n="filter.search">關鍵字搜尋</span>
@@ -134,6 +213,12 @@
       </section>
 
       <div class="active-filter-chips hidden" id="active-filter-chips"></div>
+
+      <!-- Contextual notice when selected time window is empty but historical rows exist -->
+      <div class="glass-panel range-notice hidden" id="range-notice">
+        <span id="range-notice-text"></span>
+        <button class="btn btn-secondary btn-sm" id="btn-range-switch-all" data-i18n="notice.switchAll">切換至全部時間</button>
+      </div>
 
       <!-- Onboarding hero when fleet is empty -->
       <section class="glass-panel empty-hero hidden" id="onboarding-banner">
@@ -340,6 +425,11 @@
               </div>
               <div class="pager">
                 <span class="muted small mono" id="req-count-label"></span>
+                <div class="range-tabs" id="req-page-size" role="group" aria-label="Rows per page">
+                  <button type="button" class="range-btn" data-size="25">25</button>
+                  <button type="button" class="range-btn active" data-size="50">50</button>
+                  <button type="button" class="range-btn" data-size="100">100</button>
+                </div>
                 <button class="pill-action" id="btn-prev-page">&larr;</button>
                 <span class="small mono" id="req-page-label">1 / 1</span>
                 <button class="pill-action" id="btn-next-page">&rarr;</button>
@@ -457,6 +547,10 @@
                   <input type="number" id="s-retention" min="0" max="3650" value="90">
                 </label>
                 <label class="checkbox-field">
+                  <input type="checkbox" id="s-sync-focus" checked>
+                  <span data-i18n="settings.syncOnFocus">切回視窗焦點時立即自動同步新增日誌</span>
+                </label>
+                <label class="checkbox-field">
                   <input type="checkbox" id="s-auto-sync">
                   <span data-i18n="settings.autoSync">啟動時自動同步所有已啟用的伺服器</span>
                 </label>
@@ -545,11 +639,33 @@
         <div class="globe-expanded-stage">
           <canvas id="expanded-globe-canvas" class="globe-canvas"></canvas>
           <div class="globe-tooltip hidden" id="expanded-globe-tooltip"></div>
+          <div class="globe-zoom-controls">
+            <button class="pill-glass icon-sq" id="btn-exp-zoom-in" title="Zoom in">+</button>
+            <button class="pill-glass icon-sq" id="btn-exp-zoom-out" title="Zoom out">−</button>
+            <button class="pill-glass" id="btn-exp-reset" data-i18n="globe.reset">重置視角</button>
+          </div>
+          <div class="globe-legend-float">
+            <span class="legend-item"><i class="swatch swatch-gold"></i><span data-i18n="globe.legHuman">一般流量</span></span>
+            <span class="legend-item"><i class="swatch swatch-bot"></i><span data-i18n="globe.legBot">爬蟲為主</span></span>
+            <span class="legend-item"><i class="swatch swatch-error"></i><span data-i18n="globe.legErr">錯誤偏高</span></span>
+          </div>
           <div class="globe-stage-hint muted small" data-i18n="globe.stageHint">拖曳旋轉 · 滾輪縮放 · 點擊光點展開該國分佈</div>
         </div>
         <aside class="globe-dist-drawer" id="globe-dist-drawer"></aside>
       </div>
     </div>
+  </div>
+
+  <!-- Slide-Over Request Inspector Drawer -->
+  <div class="inspector-backdrop hidden" id="inspector-backdrop">
+    <aside class="inspector-drawer" id="inspector-drawer" role="dialog" aria-modal="true">
+      <div class="inspector-head">
+        <div id="inspector-title"></div>
+        <button class="pill-action" id="inspector-close" aria-label="Close">✕</button>
+      </div>
+      <div class="inspector-body" id="inspector-body"></div>
+      <div class="inspector-foot" id="inspector-foot"></div>
+    </aside>
   </div>
 
   <!-- Generic Modal Host (Server Form / SSH Import / Request Inspector) -->

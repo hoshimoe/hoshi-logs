@@ -94,7 +94,15 @@
     setTimeout(() => { el.remove(); }, 4200);
   }
 
-  function openModal({ title, bodyEl, footerEl }) {
+  let onModalCancel = null;
+
+  function openModal({ title, bodyEl, footerEl, onCancel = null }) {
+    if (onModalCancel) {
+      const prev = onModalCancel;
+      onModalCancel = null;
+      prev();
+    }
+    onModalCancel = onCancel;
     const bd = document.getElementById('modal-backdrop');
     document.getElementById('modal-title').textContent = title || '';
     const body = document.getElementById('modal-body');
@@ -108,8 +116,69 @@
     bd.classList.remove('hidden');
   }
 
-  function closeModal() {
+  function closeModal(silent = false) {
     document.getElementById('modal-backdrop').classList.add('hidden');
+    if (onModalCancel) {
+      const cb = onModalCancel;
+      onModalCancel = null;
+      if (!silent) cb();
+    }
+  }
+
+  function copyText(text, label = 'Copied') {
+    if (!navigator.clipboard) {
+      toast('Clipboard unavailable', 'error');
+      return;
+    }
+    navigator.clipboard.writeText(String(text || '')).then(
+      () => toast(label, 'ok'),
+      () => toast('Copy failed', 'error')
+    );
+  }
+
+  function confirmDialog({ title, message, checkboxLabel, checkboxDefault = true, confirmText = 'Confirm', danger = false }) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const body = document.createElement('div');
+      body.className = 'form-stack';
+      const p = document.createElement('p');
+      p.className = 'confirm-msg';
+      p.textContent = message;
+      body.appendChild(p);
+
+      let cb = null;
+      if (checkboxLabel) {
+        const lbl = document.createElement('label');
+        lbl.className = 'checkbox-field';
+        cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(checkboxDefault);
+        const sp = document.createElement('span');
+        sp.textContent = checkboxLabel;
+        lbl.append(cb, sp);
+        body.appendChild(lbl);
+      }
+
+      const foot = document.createElement('div');
+      foot.className = 'form-actions';
+      const bCancel = document.createElement('button');
+      bCancel.className = 'btn btn-ghost btn-sm';
+      bCancel.textContent = window.I18N ? window.I18N.t('action.cancel') : 'Cancel';
+      bCancel.addEventListener('click', () => { closeModal(true); done({ ok: false, checked: false }); });
+
+      const bOk = document.createElement('button');
+      bOk.className = `btn ${danger ? 'btn-danger' : 'btn-primary'} btn-sm`;
+      bOk.textContent = confirmText;
+      bOk.addEventListener('click', () => { closeModal(true); done({ ok: true, checked: cb ? cb.checked : false }); });
+
+      foot.append(bCancel, bOk);
+      openModal({ title, bodyEl: body, footerEl: foot, onCancel: () => done({ ok: false, checked: false }) });
+    });
   }
 
   window.API = {
@@ -125,5 +194,7 @@
     toast,
     openModal,
     closeModal,
+    copyText,
+    confirmDialog,
   };
 })();

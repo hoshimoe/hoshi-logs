@@ -55,6 +55,47 @@ func (f *LocalFS) ListDir(dirPath string) ([]FileMeta, error) {
 	return out, nil
 }
 
+func (f *LocalFS) WalkFiles(dirPath string, maxDepth int) ([]FileMeta, error) {
+	if maxDepth <= 0 {
+		maxDepth = 8
+	}
+	root := filepath.Clean(ExpandPath(dirPath))
+	var out []FileMeta
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err == nil && rel != "." {
+			sepCount := 0
+			for i := 0; i < len(rel); i++ {
+				if rel[i] == filepath.Separator {
+					sepCount++
+				}
+			}
+			if d.IsDir() && sepCount >= maxDepth {
+				return filepath.SkipDir
+			}
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		out = append(out, FileMeta{
+			Name:      d.Name(),
+			Path:      filepath.Clean(p),
+			Size:      info.Size(),
+			MTimeUnix: info.ModTime().UTC().Unix(),
+			IsDir:     false,
+		})
+		return nil
+	})
+	return out, err
+}
+
 func (f *LocalFS) ReadHead(p string, n int) ([]byte, error) {
 	rf, err := os.Open(ExpandPath(p))
 	if err != nil {

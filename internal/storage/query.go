@@ -124,27 +124,29 @@ type TimeBucket struct {
 
 // StatsResult aggregates multi-server request analytics & attribution.
 type StatsResult struct {
-	TotalRequests   int64             `json:"total_requests"`
-	UniqueIPs       int64             `json:"unique_ips"`
-	TotalBytes      int64             `json:"total_bytes"`
-	ErrorCount      int64             `json:"error_count"`
-	BotCount        int64             `json:"bot_count"`
-	AvgReqTimeMs    float64           `json:"avg_req_time_ms"`
-	BucketSeconds   int64             `json:"bucket_seconds"`
-	TimeSeries      []TimeBucket      `json:"time_series"`
-	ByServer        []ServerCountItem `json:"by_server"`
-	TopPaths        []CountItem       `json:"top_paths"`
-	TopVHosts       []CountItem       `json:"top_vhosts"`
-	TopReferers     []CountItem       `json:"top_referers"`
-	TopIPs          []IPCountItem     `json:"top_ips"`
-	TopStatuses     []CountItem       `json:"top_statuses"`
-	TopOS           []CountItem       `json:"top_os"`
-	TopBrowsers     []CountItem       `json:"top_browsers"`
-	TopClientTypes  []CountItem       `json:"top_client_types"`
-	TopBots         []CountItem       `json:"top_bots"`
-	TopCountries    []CountItem       `json:"top_countries"`
-	TopNetworkTypes []CountItem       `json:"top_network_types"`
-	TopOrgs         []CountItem       `json:"top_orgs"`
+	TotalRequests    int64             `json:"total_requests"`
+	CorpusTotal      int64             `json:"corpus_total"`
+	CorpusLatestUnix int64             `json:"corpus_latest_unix"`
+	UniqueIPs        int64             `json:"unique_ips"`
+	TotalBytes       int64             `json:"total_bytes"`
+	ErrorCount       int64             `json:"error_count"`
+	BotCount         int64             `json:"bot_count"`
+	AvgReqTimeMs     float64           `json:"avg_req_time_ms"`
+	BucketSeconds    int64             `json:"bucket_seconds"`
+	TimeSeries       []TimeBucket      `json:"time_series"`
+	ByServer         []ServerCountItem `json:"by_server"`
+	TopPaths         []CountItem       `json:"top_paths"`
+	TopVHosts        []CountItem       `json:"top_vhosts"`
+	TopReferers      []CountItem       `json:"top_referers"`
+	TopIPs           []IPCountItem     `json:"top_ips"`
+	TopStatuses      []CountItem       `json:"top_statuses"`
+	TopOS            []CountItem       `json:"top_os"`
+	TopBrowsers      []CountItem       `json:"top_browsers"`
+	TopClientTypes   []CountItem       `json:"top_client_types"`
+	TopBots          []CountItem       `json:"top_bots"`
+	TopCountries     []CountItem       `json:"top_countries"`
+	TopNetworkTypes  []CountItem       `json:"top_network_types"`
+	TopOrgs          []CountItem       `json:"top_orgs"`
 }
 
 // GeoCountItem aggregates requests per country for the interactive 3D globe.
@@ -316,6 +318,8 @@ func buildWhere(f QueryFilter) (joinClause string, whereClause string, args []an
 		conds = append(conds, "r.status >= 400 AND r.status < 500")
 	case "5xx":
 		conds = append(conds, "r.status >= 500 AND r.status < 600")
+	case "err", "error", "errors", "4xx+5xx":
+		conds = append(conds, "r.status >= 400")
 	}
 	if f.OS != "" {
 		conds = append(conds, "r.os = ?")
@@ -520,6 +524,11 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	corpusFilter := QueryFilter{ServerIDs: f.ServerIDs, ExcludeServerIDs: f.ExcludeServerIDs}
+	_, cWhere, cArgs := buildWhere(corpusFilter)
+	_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(r.ts_unix), 0) FROM requests r`+cWhere, cArgs...).Scan(&res.CorpusTotal, &res.CorpusLatestUnix)
+
 	if res.TotalRequests == 0 {
 		res.BucketSeconds = 3600
 		return res, nil

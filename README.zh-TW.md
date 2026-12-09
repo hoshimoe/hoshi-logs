@@ -11,8 +11,9 @@
 ## 核心特色
 
 - **遠端伺服器零安裝**：直接從本機透過標準 SSH 取得任意伺服器日誌：
-  - **SFTP 增量拉取（預設）**：以 `(server_id, source_id, remote_path)` 獨立追蹤讀取位址與檔案前 64 bytes 指紋，正確偵測 `logrotate` 與 `copytruncate`，並支援一次匯入 `.gz`、`.bz2`、`.xz` 輪轉壓縮檔。
+  - **SFTP 增量拉取（預設）**：以 `(server_id, source_id, remote_path)` 獨立追蹤讀取位址與檔案前 64 bytes 指紋，正確偵測 `logrotate` 與 `copytruncate`，支援**多路徑、多檔案與遞迴子目錄掃描**（適用按站點分檔的日誌結構），並支援匯入 `.gz`、`.bz2`、`.xz` 輪轉壓縮檔。
   - **SSH Exec + 選用 `sudo -n` 模式**：解決 `/var/log/nginx/` 等目錄預設 `root:adm 0640` 權限問題，並支援以原生 `tail -F` 即時串流追蹤。
+  - **視窗回焦自動同步**：切回儀表板分頁或視窗時立即自動拉取各伺服器新增的增量日誌。
 - **原生整合 `~/.ssh/config` 與 SSH Agent**：
   - 支援一鍵從本機 `~/.ssh/config` 匯入主機（支援 `Include`、萬用字元、`IdentityFile` 與多層 `ProxyJump` 跳板機）。
   - 自動銜接系統 SSH Agent（Windows OpenSSH Agent 具名管線 / macOS 與 Linux `SSH_AUTH_SOCK`）與 TOFU 主機金鑰指紋驗證——資料庫絕不落地保存明文密碼。
@@ -23,13 +24,25 @@
 - **請求來源歸因**：
   - 區分人類瀏覽器、**AI 爬蟲**（`GPTBot`、`ClaudeBot`、`PerplexityBot`、`Bytespider` 等）、搜尋引擎、SEO 工具、CLI／函式庫與監控探針，並分離 `vhost` 與 `referer_host`。
   - 支援 **離線 MaxMind MMDB**（GeoLite2 / DB-IP City + ASN），毫秒級完成國家、ASN／組織與網路類型（`ISP`／`Cloud`／`CDN`／`Private`）歸因；亦可選擇線上 API 後備或完全離線模式。
+- **星穹觀測台介面與互動式 3D 地球儀**：
+  - 可拖曳、縮放與全螢幕展開的 **3D 來源地球儀**，即時呈現連線弧光、城市光點與單一國家詳細分佈抽屜。
+  - 完整收錄 6 套 Hoshi 星穹配色（星穹、暮紫、緋櫻、晴空、朝霞、翠微）與零閃白三段外觀選擇（日間／夜間／跟隨系統），內建即時快速搜尋（`/`）、側滑請求詳情檢視器與鍵盤快捷鍵。
 - **單一純 Go 靜態執行檔**：`CGO_ENABLED=0`、內嵌純 Go SQLite（`modernc.org/sqlite`）與模組化前端（嚴格 CSP、零 `'unsafe-inline'`、免 Node.js）。
 
 ---
 
 ## 快速開始
 
-### 建置
+### 下載多端預編譯二進位檔
+
+每次發佈 GitHub Release 時會自動建置並附上 Linux、macOS、Windows 與 BSD 全平台的靜態壓縮包（含 `THIRD_PARTY_NOTICES.txt`、`SHA256SUMS` 與 GitHub 建置溯源簽章）：
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify hoshi-logs_* -R hoshimoe/hoshi-logs
+```
+
+### 自行建置
 
 使用 [hoshi-build](https://github.com/Hoshivel/hoshi-build)：
 

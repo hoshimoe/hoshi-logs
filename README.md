@@ -11,8 +11,9 @@ Run one single static binary on your own machine (`127.0.0.1:26830`) and pull, l
 ## Why `hoshi-logs`?
 
 - **Zero Server-Side Installation**: Connects from your local computer to any Linux/BSD/macOS server using standard SSH.
-  - **SFTP Incremental Pull (default)**: Tracks per-server `(server_id, source_id, remote_path)` offsets + 64-byte file fingerprints to handle `logrotate` and `copytruncate` cleanly, and imports rotated `.gz`, `.bz2`, and `.xz` archives.
+  - **SFTP Incremental Pull (default)**: Tracks per-server `(server_id, source_id, remote_path)` offsets + 64-byte file fingerprints to handle `logrotate` and `copytruncate` cleanly, supports **multi-path & recursive directory scanning** (for per-site split access logs), and imports rotated `.gz`, `.bz2`, and `.xz` archives.
   - **SSH Exec + Optional `sudo -n` Fallback**: Automatically handles root-owned log directories (like `/var/log/nginx/` owned by `root:adm 0640`) and provides live streaming via `tail -F` with zero server setup.
+  - **Immediate Focus Auto-Sync**: Switching back to the dashboard window/tab automatically pulls newly appended logs from all enabled servers.
 - **Native `~/.ssh/config` & SSH Agent Integration**:
   - One-click import of hosts from your local `~/.ssh/config` (including `Include`, wildcards, `IdentityFile`, and multi-hop `ProxyJump` bastions).
   - Uses your OS SSH Agent (`\\.\pipe\openssh-ssh-agent` on Windows, `$SSH_AUTH_SOCK` on macOS/Linux) and safe TOFU host-key fingerprint pinning — credentials are never stored in plaintext in SQLite.
@@ -24,11 +25,23 @@ Run one single static binary on your own machine (`127.0.0.1:26830`) and pull, l
   - Classifies **Human vs. AI Crawlers** (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Bytespider`, ...), **Search Engines**, **SEO Bots**, **CLI/HTTP libraries**, and **Monitors**, plus accurate OS/Browser detection.
   - Separates `vhost` from `referer_host`.
   - **Offline MaxMind DB (`.mmdb`) IP Intelligence**: Instant local GeoIP + ASN/Org + Network Type (`ISP` / `Cloud` / `CDN` / `Private`) with GeoLite2 or DB-IP databases, plus an optional rate-limited online fallback.
+- **Celestial Observatory UI & 3D Globe**:
+  - Interactive, expandable **3D Origin Globe** with traffic arcs, city beacons, regional fly-to presets, and per-country distribution drill-down.
+  - Full 6-palette Hoshi Celestia theme (`Astral`, `Lilac`, `Rose`, `Sky`, `Peach`, `Mint`) with zero-FOUC 3-way appearance selection (`Day`, `Night`, `System`), inline Quick Search (`/`), slide-over Request Inspector, and keyboard shortcuts.
 - **Single Static Binary**: Pure-Go (`CGO_ENABLED=0`), embedded pure-Go SQLite (`modernc.org/sqlite`), modular vanilla JS/CSS UI with strict CSP (no `'unsafe-inline'`, no Node.js runtime).
 
 ---
 
 ## Quick Start
+
+### Pre-Built Release Binaries
+
+Each published GitHub Release attaches deterministic static archives (`hoshi-logs_<version>_<os>_<arch>.tar.gz` / `.zip`), `THIRD_PARTY_NOTICES.txt`, `SHA256SUMS`, and GitHub build-provenance attestations for Linux, macOS, Windows, and BSD platforms:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify hoshi-logs_* -R hoshimoe/hoshi-logs
+```
 
 ### Build from Source
 

@@ -73,6 +73,7 @@
       this.countries = [];
       this.cities = [];
       this.selectedCountry = '';
+      this.externalHoverCountry = '';
       this.hoveredCountry = null;
       this.projectedBeacons = [];
       this.arcs = [];
@@ -118,6 +119,14 @@
         const hit = this.countries.find((c) => c.country_code.toUpperCase() === this.selectedCountry);
         if (hit) this.flyTo(hit.lat, hit.lon);
       }
+    }
+
+    setHoverCountry(code) {
+      this.externalHoverCountry = (code || '').toUpperCase();
+    }
+
+    zoomBy(factor) {
+      this.targetZoom = Math.max(0.82, Math.min(2.2, this.targetZoom * factor));
     }
 
     setAutoSpin(v) {
@@ -309,56 +318,61 @@
 
     _palette() {
       const dark = document.documentElement.getAttribute('data-color-scheme') === 'dark';
+      const cs = getComputedStyle(document.documentElement);
+      const acc = (cs.getPropertyValue('--accent-rgb') || (dark ? '176 196 255' : '76 92 178')).trim();
+      const gold = (cs.getPropertyValue('--gold-rgb') || (dark ? '232 192 124' : '168 122 52')).trim();
+      const bot = (cs.getPropertyValue('--bot-rgb') || (dark ? '194 156 247' : '126 84 186')).trim();
+      const seal = (cs.getPropertyValue('--seal-rgb') || (dark ? '224 104 92' : '176 63 52')).trim();
       if (dark) {
         return {
           dark: true,
-          haloInner: 'rgba(104, 134, 245, 0.20)',
-          haloMid: 'rgba(218, 174, 102, 0.08)',
+          haloInner: `rgb(${acc} / 0.22)`,
+          haloMid: `rgb(${gold} / 0.09)`,
           sphereLight: '#1c243b',
           sphereMid: '#101627',
           sphereDark: '#070a12',
-          rimStroke: 'rgba(176, 196, 255, 0.28)',
-          orbitStroke: 'rgba(232, 192, 124, 0.22)',
-          graticule: 'rgba(176, 196, 255, 0.09)',
-          equator: 'rgba(232, 192, 124, 0.20)',
-          landFill: 'rgba(154, 176, 232, 0.16)',
-          landStroke: 'rgba(196, 212, 255, 0.36)',
-          beaconGold: '#ebca88',
-          beaconGoldGlow: 'rgba(235, 202, 136, 0.45)',
-          beaconBot: '#c29cf7',
-          beaconBotGlow: 'rgba(194, 156, 247, 0.42)',
-          beaconErr: '#e46a5e',
-          beaconErrGlow: 'rgba(228, 106, 94, 0.45)',
-          cityDot: 'rgba(235, 202, 136, 0.65)',
-          arcStroke: 'rgba(176, 196, 255, 0.24)',
-          arcPulse: '#f4d9a0',
-          labelBg: 'rgba(11, 15, 26, 0.82)',
+          rimStroke: `rgb(${acc} / 0.30)`,
+          orbitStroke: `rgb(${gold} / 0.24)`,
+          graticule: `rgb(${acc} / 0.09)`,
+          equator: `rgb(${gold} / 0.22)`,
+          landFill: `rgb(${acc} / 0.16)`,
+          landStroke: `rgb(${acc} / 0.38)`,
+          beaconGold: `rgb(${gold})`,
+          beaconGoldGlow: `rgb(${gold} / 0.45)`,
+          beaconBot: `rgb(${bot})`,
+          beaconBotGlow: `rgb(${bot} / 0.42)`,
+          beaconErr: `rgb(${seal})`,
+          beaconErrGlow: `rgb(${seal} / 0.45)`,
+          cityDot: `rgb(${gold} / 0.65)`,
+          arcStroke: `rgb(${acc} / 0.26)`,
+          arcPulse: `rgb(${gold})`,
+          labelBg: 'rgba(11, 15, 26, 0.84)',
           labelText: '#eef2fb',
         };
       }
       return {
         dark: false,
-        haloInner: 'rgba(76, 92, 178, 0.14)',
-        haloMid: 'rgba(184, 138, 68, 0.07)',
+        haloInner: `rgb(${acc} / 0.14)`,
+        haloMid: `rgb(${gold} / 0.08)`,
         sphereLight: '#ffffff',
         sphereMid: '#f2efe8',
         sphereDark: '#e2ddd2',
-        rimStroke: 'rgba(76, 92, 178, 0.24)',
-        orbitStroke: 'rgba(168, 122, 52, 0.26)',
+        rimStroke: `rgb(${acc} / 0.26)`,
+        orbitStroke: `rgb(${gold} / 0.28)`,
         graticule: 'rgba(26, 29, 38, 0.075)',
-        equator: 'rgba(168, 122, 52, 0.24)',
-        landFill: 'rgba(76, 92, 178, 0.13)',
-        landStroke: 'rgba(54, 67, 134, 0.38)',
-        beaconGold: '#a87624',
-        beaconGoldGlow: 'rgba(168, 118, 36, 0.34)',
-        beaconBot: '#7749b8',
-        beaconBotGlow: 'rgba(119, 73, 184, 0.32)',
-        beaconErr: '#b03f34',
-        beaconErrGlow: 'rgba(176, 63, 52, 0.36)',
-        cityDot: 'rgba(168, 118, 36, 0.65)',
-        arcStroke: 'rgba(76, 92, 178, 0.26)',
-        arcPulse: '#b03f34',
-        labelBg: 'rgba(252, 251, 248, 0.90)',
+        equator: `rgb(${gold} / 0.24)`,
+        landFill: `rgb(${acc} / 0.14)`,
+        landStroke: `rgb(${acc} / 0.40)`,
+        beaconGold: `rgb(${gold})`,
+        beaconGoldGlow: `rgb(${gold} / 0.34)`,
+        beaconBot: `rgb(${bot})`,
+        beaconBotGlow: `rgb(${bot} / 0.32)`,
+        beaconErr: `rgb(${seal})`,
+        beaconErrGlow: `rgb(${seal} / 0.36)`,
+        cityDot: `rgb(${gold} / 0.65)`,
+        arcStroke: `rgb(${acc} / 0.28)`,
+        arcPulse: `rgb(${seal})`,
+        labelBg: 'rgba(252, 251, 248, 0.92)',
         labelText: '#1a1d26',
       };
     }
@@ -691,8 +705,10 @@
       visible.sort((a, b) => a.z - b.z);
 
       for (const b of visible) {
-        const isSel = this.selectedCountry && b.country.country_code.toUpperCase() === this.selectedCountry;
-        const isHov = this.hoveredCountry && this.hoveredCountry.country.country_code === b.country.country_code;
+        const cc = b.country.country_code.toUpperCase();
+        const isSel = this.selectedCountry && cc === this.selectedCountry;
+        const isHov = (this.hoveredCountry && this.hoveredCountry.country.country_code.toUpperCase() === cc) ||
+          (this.externalHoverCountry && cc === this.externalHoverCountry);
         const depthAlpha = Math.min(1, 0.35 + b.z * 0.85);
 
         ctx.save();

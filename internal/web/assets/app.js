@@ -1,12 +1,24 @@
 (() => {
-  const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, countryFlag, statusBadgeClass, toast, openModal, closeModal } = window.API;
+  const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, fmtRelative, countryFlag, statusBadgeClass, toast, openModal, closeModal, copyText } = window.API;
   const { renderTimeline, renderBarList, renderClientMix } = window.Charts;
+
+  const VALID_TABS = ['overview', 'attribution', 'requests', 'servers', 'settings'];
+  const LANG_SHORT = { 'zh-TW': '繁中', 'zh-CN': '简中', en: 'EN', ja: '日本語' };
+
+  const COUNTRY_REGIONS = {
+    JP: 'Asia', TW: 'Asia', CN: 'Asia', HK: 'Asia', SG: 'Asia', KR: 'Asia', IN: 'Asia', TH: 'Asia', VN: 'Asia', MY: 'Asia', ID: 'Asia', PH: 'Asia',
+    US: 'Americas', CA: 'Americas', MX: 'Americas', BR: 'Americas', AR: 'Americas', CL: 'Americas', CO: 'Americas',
+    GB: 'Europe', DE: 'Europe', FR: 'Europe', NL: 'Europe', SE: 'Europe', CH: 'Europe', IT: 'Europe', ES: 'Europe', PL: 'Europe', FI: 'Europe', IE: 'Europe', NO: 'Europe', RU: 'Europe', UA: 'Europe',
+    AU: 'Oceania', NZ: 'Oceania',
+    ZA: 'Africa', EG: 'Africa', NG: 'Africa', KE: 'Africa',
+  };
 
   const state = {
     tab: 'overview',
     servers: [],
     selectedServer: '',
     range: '24h',
+    userPickedRange: false,
     page: 0,
     pageSize: 50,
     totalRequests: 0,
@@ -15,12 +27,16 @@
     },
     stats: null,
     geo: { countries: [], cities: [], total: 0 },
+    settings: { sync_on_focus: true },
+    syncingAll: false,
+    lastFocusSyncAt: 0,
     heroGlobe: null,
     expandedGlobe: null,
     globeOverlayOpen: false,
     globeSelectedCountry: '',
     globeArcsOn: true,
     globeSpinOn: true,
+    openPopover: null,
   };
 
   function buildQueryParams(extra = {}) {
@@ -36,6 +52,15 @@
     return p.toString();
   }
 
+  function appendExcludeFilter(key, rawValue) {
+    const term = `!${String(rawValue || '').trim()}`;
+    if (term === '!') return;
+    const cur = (state.filters[key] || '').trim();
+    const parts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    if (!parts.includes(term)) parts.push(term);
+    applyQuickFilter(key, parts.join(', '));
+  }
+
   function applyQuickFilter(key, val) {
     state.filters[key] = val;
     syncFilterInputs();
@@ -46,6 +71,11 @@
 
   function syncFilterInputs() {
     document.getElementById('f-search').value = state.filters.q;
+    const qs = document.getElementById('quick-search');
+    if (qs) {
+      qs.value = state.filters.q;
+      document.getElementById('btn-quick-search-clear').classList.toggle('hidden', !state.filters.q);
+    }
     document.getElementById('f-ip').value = state.filters.ip;
     document.getElementById('f-path').value = state.filters.path;
     document.getElementById('f-vhost').value = state.filters.vhost;
@@ -64,6 +94,19 @@
     state.filters.client_type = document.getElementById('f-client-type').value;
     state.filters.network = document.getElementById('f-network').value;
     state.filters.country = document.getElementById('f-country').value.trim();
+    const qs = document.getElementById('quick-search');
+    if (qs) {
+      qs.value = state.filters.q;
+      document.getElementById('btn-quick-search-clear').classList.toggle('hidden', !state.filters.q);
+    }
+  }
+
+  function clearAllFilters() {
+    Object.keys(state.filters).forEach((k) => { state.filters[k] = ''; });
+    syncFilterInputs();
+    renderFilterChips();
+    state.page = 0;
+    refreshActiveTab();
   }
 
   function renderFilterChips() {
@@ -85,6 +128,31 @@
       chip.appendChild(btn);
       host.appendChild(chip);
     });
+
+    if (state.tab !== 'requests') {
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'pill-action';
+      jumpBtn.textContent = window.I18N.t('action.viewMatching');
+      jumpBtn.addEventListener('click', () => switchTab('requests'));
+      host.appendChild(jumpBtn);
+    }
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'pill-action';
+    clearBtn.textContent = window.I18N.t('action.clear');
+    clearBtn.addEventListener('click', clearAllFilters);
+    host.appendChild(clearBtn);
+  }
+
+  function setRange(nextRange, manual = true) {
+    state.range = nextRange;
+    if (manual) state.userPickedRange = true;
+    state.page = 0;
+    document.querySelectorAll('#range-buttons .range-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-range') === nextRange);
+    });
+    refreshActiveTab();
   }
 
   function renderServerPills() {
@@ -114,6 +182,58 @@
         refreshActiveTab();
       });
       host.appendChild(pill);
+    });
+  }
+
+  // --- Custom Frosted Glass Popovers (Language, Appearance Mode, 6 Bloom Swatches) ---
+
+  function closePopovers() {
+    if (!state.openPopover) return;
+    const { trigger, menu } = state.openPopover;
+    menu.classList.add('hidden');
+    trigger.setAttribute('aria-expanded', 'false');
+    state.openPopover = null;
+  }
+
+  function togglePopover(trigger, menu) {
+    if (state.openPopover && state.openPopover.menu === menu) {
+      closePopovers();
+      return;
+    }
+    closePopovers();
+    menu.classList.remove('hidden');
+    trigger.setAttribute('aria-expanded', 'true');
+    state.openPopover = { trigger, menu };
+  }
+
+  function syncAppearanceControls() {
+    if (!window.ThemeCtrl) return;
+    const mode = window.ThemeCtrl.getMode();
+    const bloom = window.ThemeCtrl.getBloom();
+    const trigger = document.getElementById('btn-mode-trigger');
+    if (trigger) trigger.dataset.colorMode = mode;
+    const modeLbl = document.getElementById('mode-trigger-label');
+    if (modeLbl) modeLbl.textContent = window.I18N.t(`mode.${mode}`);
+    const bloomName = window.I18N.t(`bloom.${bloom}`);
+    const bloomLbl = document.getElementById('bloom-active-label');
+    if (bloomLbl) bloomLbl.textContent = bloomName;
+    const menuBloomLbl = document.getElementById('menu-bloom-label');
+    if (menuBloomLbl) menuBloomLbl.textContent = bloomName;
+
+    document.querySelectorAll('#mode-menu [data-mode-opt]').forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.getAttribute('data-mode-opt') === mode));
+    });
+    document.querySelectorAll('[data-bloom-opt]').forEach((dot) => {
+      dot.setAttribute('aria-checked', String(dot.getAttribute('data-bloom-opt') === bloom));
+    });
+  }
+
+  function syncLangControls() {
+    const lang = window.I18N.lang;
+    const lbl = document.getElementById('lang-trigger-label');
+    if (lbl) lbl.textContent = LANG_SHORT[lang] || lang;
+    document.querySelectorAll('#lang-menu [data-lang-opt]').forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.getAttribute('data-lang-opt') === lang));
     });
   }
 
@@ -192,6 +312,23 @@
       return;
     }
 
+    // Regional proportion strip
+    const regTotals = {};
+    countries.forEach((c) => {
+      const reg = COUNTRY_REGIONS[(c.country_code || '').toUpperCase()] || 'Other';
+      regTotals[reg] = (regTotals[reg] || 0) + c.count;
+    });
+    const regItems = Object.entries(regTotals).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }));
+    if (regItems.length > 1) {
+      const regHost = document.createElement('div');
+      renderClientMix(regHost, regItems, (regName) => {
+        const key = regName.toLowerCase();
+        const preset = window.GLOBE_REGIONS && window.GLOBE_REGIONS[key];
+        if (preset && state.expandedGlobe) state.expandedGlobe.flyTo(preset.lat, preset.lon);
+      });
+      drawer.appendChild(regHost);
+    }
+
     const listHost = document.createElement('div');
     drawer.appendChild(listHost);
     renderBarList(
@@ -207,6 +344,9 @@
           const pct = total > 0 ? ((it.count / total) * 100).toFixed(1) : '0.0';
           return `${fmtNum(it.count)} · ${pct}%`;
         },
+        onHover: (it) => {
+          if (state.expandedGlobe) state.expandedGlobe.setHoverCountry(it ? it.raw.country_code : '');
+        },
         onClick: (it) => selectCountryInExpandedGlobe(it.raw.country_code),
       }
     );
@@ -216,6 +356,7 @@
     const cc = (code || '').toUpperCase();
     state.globeSelectedCountry = cc;
     if (state.expandedGlobe) {
+      state.expandedGlobe.setHoverCountry('');
       state.expandedGlobe.setSelectedCountry(cc);
     }
 
@@ -264,7 +405,7 @@
       <span class="dist-flag">${countryFlag(d.country_code)}</span>
       <div>
         <div class="dist-country-name">${escapeHtml(d.country || d.country_code)}</div>
-        <div class="mono small muted">${escapeHtml(d.country_code)} · ${fmtBytes(d.total_bytes)}</div>
+        <div class="mono small muted">${fmtBytes(d.total_bytes)}</div>
       </div>`;
     drawer.appendChild(head);
 
@@ -278,7 +419,6 @@
       <div class="metric-cell"><span class="metric-label">Bot / Err</span><span class="metric-val">${botPct}%</span><span class="metric-sub">${errPct}% err</span></div>`;
     drawer.appendChild(kpi);
 
-    // Cities / Regions
     if (d.cities && d.cities.length > 0) {
       const sec = document.createElement('div');
       sec.className = 'dist-section';
@@ -306,7 +446,6 @@
       drawer.appendChild(sec);
     }
 
-    // Client composition
     if (d.top_client_types && d.top_client_types.length > 0) {
       const sec = document.createElement('div');
       sec.className = 'dist-section';
@@ -321,7 +460,6 @@
       drawer.appendChild(sec);
     }
 
-    // Receiving servers
     if (d.by_server && d.by_server.length > 0) {
       const sec = document.createElement('div');
       sec.className = 'dist-section';
@@ -329,14 +467,22 @@
       const host = document.createElement('div');
       renderBarList(
         host,
-        d.by_server.map((s) => ({ name: s.server_name, count: s.count, bytes: s.bytes })),
-        { valFn: (it) => `${fmtNum(it.count)} · ${fmtBytes(it.bytes)}` }
+        d.by_server.map((s) => ({ name: s.server_name, id: s.server_id, count: s.count, bytes: s.bytes })),
+        {
+          valFn: (it) => `${fmtNum(it.count)} · ${fmtBytes(it.bytes)}`,
+          onClick: (it) => {
+            closeExpandedGlobe();
+            state.selectedServer = it.id;
+            renderServerPills();
+            applyQuickFilter('country', d.country_code);
+            switchTab('requests');
+          },
+        }
       );
       sec.appendChild(host);
       drawer.appendChild(sec);
     }
 
-    // Top ASN / Orgs
     if (d.top_orgs && d.top_orgs.length > 0) {
       const sec = document.createElement('div');
       sec.className = 'dist-section';
@@ -350,7 +496,6 @@
       drawer.appendChild(sec);
     }
 
-    // Top Paths
     if (d.top_paths && d.top_paths.length > 0) {
       const sec = document.createElement('div');
       sec.className = 'dist-section';
@@ -361,6 +506,7 @@
           closeExpandedGlobe();
           state.filters.country = d.country_code;
           applyQuickFilter('path', it.name);
+          switchTab('requests');
         },
       });
       sec.appendChild(host);
@@ -368,7 +514,114 @@
     }
   }
 
-  // --- Data Loaders ---
+  // --- Slide-Over Request Inspector Drawer ---
+
+  function openRequestInspector(row) {
+    const bd = document.getElementById('inspector-backdrop');
+    const title = document.getElementById('inspector-title');
+    const body = document.getElementById('inspector-body');
+    const foot = document.getElementById('inspector-foot');
+
+    const fullPath = row.query ? `${row.path}?${row.query}` : row.path;
+    title.innerHTML = `
+      <div class="server-title">
+        <span class="badge ${statusBadgeClass(row.status)} mono">${row.status}</span>
+        <span class="mono">${escapeHtml(row.method)}</span>
+        <span class="badge badge-accent">${escapeHtml(row.server_name)}</span>
+      </div>
+      <div class="mono small muted insp-ts">${escapeHtml(fmtTime(row.ts_unix))}</div>`;
+
+    const flag = countryFlag(row.country_code);
+    const attrLabel = row.bot_name ? `${row.bot_name} (${row.client_type})` : `${row.browser || 'Unknown'} · ${row.os || 'Unknown'} (${row.client_type})`;
+    const asnText = row.org ? `${row.asn ? 'AS' + row.asn + ' · ' : ''}${row.org}` : '—';
+
+    body.innerHTML = `
+      <div class="dist-section">
+        <div class="insp-copy-row">
+          <span class="insp-label">Request Target</span>
+          <button type="button" class="link-btn" id="insp-copy-path">Copy Path</button>
+        </div>
+        <div class="insp-block">${escapeHtml(fullPath)}</div>
+      </div>
+
+      <div class="insp-grid">
+        <div class="insp-item"><span class="insp-label">Virtual Host</span><span class="insp-val mono">${escapeHtml(row.vhost || '—')}</span></div>
+        <div class="insp-item"><span class="insp-label">Protocol</span><span class="insp-val mono">${escapeHtml(row.protocol || '—')}</span></div>
+        <div class="insp-item"><span class="insp-label">Response Size</span><span class="insp-val mono">${fmtBytes(row.body_bytes)}</span></div>
+        <div class="insp-item"><span class="insp-label">Latency</span><span class="insp-val mono">${row.req_time_ms > 0 ? row.req_time_ms + ' ms' : '—'}</span></div>
+      </div>
+
+      <hr class="divider">
+
+      <div class="insp-grid">
+        <div class="insp-item">
+          <span class="insp-label">Client IP</span>
+          <span class="insp-val mono">${flag ? flag + ' ' : ''}${escapeHtml(row.ip)}</span>
+        </div>
+        <div class="insp-item">
+          <span class="insp-label">Location</span>
+          <span class="insp-val">${escapeHtml(row.country || 'Unresolved')}</span>
+        </div>
+        <div class="insp-item">
+          <span class="insp-label">Attribution</span>
+          <span class="insp-val">${escapeHtml(attrLabel)}</span>
+        </div>
+        <div class="insp-item">
+          <span class="insp-label">Network / ASN</span>
+          <span class="insp-val">${escapeHtml(asnText)} <span class="badge badge-subtle">${escapeHtml(row.network_type || 'unknown')}</span></span>
+        </div>
+      </div>
+
+      <div class="dist-section">
+        <div class="insp-copy-row">
+          <span class="insp-label">Referer</span>
+          ${row.referer && row.referer !== '-' ? '<button type="button" class="link-btn" id="insp-copy-ref">Copy</button>' : ''}
+        </div>
+        <div class="insp-block">${escapeHtml(row.referer || '—')}</div>
+      </div>
+
+      <div class="dist-section">
+        <div class="insp-copy-row">
+          <span class="insp-label">User-Agent</span>
+          <button type="button" class="link-btn" id="insp-copy-ua">Copy UA</button>
+        </div>
+        <div class="insp-block">${escapeHtml(row.user_agent || '—')}</div>
+      </div>
+
+      <details>
+        <summary class="small muted insp-summary">Raw JSON Record</summary>
+        <pre class="code-out insp-json">${escapeHtml(JSON.stringify(row, null, 2))}</pre>
+      </details>`;
+
+    body.querySelector('#insp-copy-path').addEventListener('click', () => copyText(fullPath, 'Path copied'));
+    body.querySelector('#insp-copy-ua').addEventListener('click', () => copyText(row.user_agent, 'User-Agent copied'));
+    const refCopy = body.querySelector('#insp-copy-ref');
+    if (refCopy) refCopy.addEventListener('click', () => copyText(row.referer, 'Referer copied'));
+
+    foot.innerHTML = '';
+    const mkBtn = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn ${cls} btn-sm`;
+      b.textContent = label;
+      b.addEventListener('click', () => { closeRequestInspector(); fn(); });
+      return b;
+    };
+    foot.append(
+      mkBtn(`只看 IP: ${row.ip}`, 'btn-secondary', () => applyQuickFilter('ip', row.ip)),
+      mkBtn('排除此 IP (!)', 'btn-ghost', () => appendExcludeFilter('ip', row.ip)),
+      mkBtn('只看此路徑', 'btn-secondary', () => applyQuickFilter('path', row.path)),
+      mkBtn('排除此路徑 (!)', 'btn-ghost', () => appendExcludeFilter('path', row.path))
+    );
+
+    bd.classList.remove('hidden');
+  }
+
+  function closeRequestInspector() {
+    document.getElementById('inspector-backdrop').classList.add('hidden');
+  }
+
+  // --- Data Loaders & Focus Auto-Sync ---
 
   async function loadServers() {
     try {
@@ -393,6 +646,25 @@
         request('/api/stats?' + qs),
         request('/api/geo?' + qs),
       ]);
+
+      // Smart empty-range UX: if initial 24h window has 0 hits but historical logs exist, auto-switch to All once.
+      const hasActiveFilters = Object.values(state.filters).some((v) => v && String(v).trim() !== '');
+      if (!state.userPickedRange && !hasActiveFilters && state.range !== 'all' && stats.total_requests === 0 && stats.corpus_total > 0) {
+        toast(`最近 ${state.range} 無紀錄，已自動切換為「全部」（共 ${fmtNum(stats.corpus_total)} 筆）`);
+        setRange('all', false);
+        return;
+      }
+
+      // Contextual banner when manually selecting a narrow window with 0 hits while history exists
+      const notice = document.getElementById('range-notice');
+      if (stats.total_requests === 0 && stats.corpus_total > 0 && state.range !== 'all' && !hasActiveFilters) {
+        document.getElementById('range-notice-text').textContent =
+          `目前時間範圍（${state.range}）內無請求紀錄，但資料庫共有 ${fmtNum(stats.corpus_total)} 筆歷史紀錄（最新一筆：${fmtRelative(stats.corpus_latest_unix)}）。`;
+        notice.classList.remove('hidden');
+      } else {
+        notice.classList.add('hidden');
+      }
+
       state.stats = stats;
       state.geo = {
         countries: (geo && geo.countries) || [],
@@ -431,7 +703,6 @@
       }
     }
 
-    // Hero Top Origins preview list
     const previewHost = document.getElementById('hero-origins-list');
     if (previewHost) {
       if (countries.length === 0) {
@@ -445,6 +716,9 @@
             fillClass: 'gold',
             labelFn: (it) => `${countryFlag(it.raw.country_code)} ${escapeHtml(it.name)}`,
             valFn: (it) => `${fmtNum(it.count)} · ${((it.count / total) * 100).toFixed(1)}%`,
+            onHover: (it) => {
+              if (state.heroGlobe) state.heroGlobe.setHoverCountry(it ? it.raw.country_code : '');
+            },
             onClick: (it) => {
               if (state.heroGlobe) state.heroGlobe.flyTo(it.raw.lat, it.raw.lon);
               openExpandedGlobe(it.raw.country_code);
@@ -464,8 +738,9 @@
     document.getElementById('hero-total-requests').textContent = fmtNum(s.total_requests);
     document.getElementById('hero-total-sub').textContent = `${activeSrvs} ${window.I18N.t('kpi.subServers')} · ${resolvedCountries} ${window.I18N.t('kpi.subCountries')}`;
 
-    document.getElementById('kpi-grid').innerHTML = `
-      <div class="metric-cell">
+    const kpiHost = document.getElementById('kpi-grid');
+    kpiHost.innerHTML = `
+      <div class="metric-cell clickable" id="kpi-cell-ips" title="Jump to Top Client IPs">
         <span class="metric-label">${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</span>
         <span class="metric-val">${fmtNum(s.unique_ips)}</span>
         <span class="metric-sub">${resolvedCountries} ${escapeHtml(window.I18N.t('kpi.subCountries'))}</span>
@@ -475,12 +750,12 @@
         <span class="metric-val">${fmtBytes(s.total_bytes)}</span>
         <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subBytes'))}</span>
       </div>
-      <div class="metric-cell">
+      <div class="metric-cell clickable" id="kpi-cell-errors" title="Filter 4xx/5xx error requests">
         <span class="metric-label">${escapeHtml(window.I18N.t('kpi.errorRate'))}</span>
         <span class="metric-val">${errRate}%</span>
         <span class="metric-sub">${fmtNum(s.error_count)} ${escapeHtml(window.I18N.t('kpi.subErrors'))}</span>
       </div>
-      <div class="metric-cell">
+      <div class="metric-cell clickable" id="kpi-cell-bots" title="Inspect bot & client attribution">
         <span class="metric-label">${escapeHtml(window.I18N.t('kpi.botShare'))}</span>
         <span class="metric-val">${botRate}%</span>
         <span class="metric-sub">${fmtNum(s.bot_count)} ${escapeHtml(window.I18N.t('kpi.subBots'))}</span>
@@ -490,6 +765,15 @@
         <span class="metric-val">${s.avg_req_time_ms > 0 ? Math.round(s.avg_req_time_ms) + ' ms' : '—'}</span>
         <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subLatency'))}</span>
       </div>`;
+
+    kpiHost.querySelector('#kpi-cell-ips').addEventListener('click', () => {
+      document.getElementById('chart-ips').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    kpiHost.querySelector('#kpi-cell-errors').addEventListener('click', () => {
+      applyQuickFilter('status', 'err');
+      switchTab('requests');
+    });
+    kpiHost.querySelector('#kpi-cell-bots').addEventListener('click', () => switchTab('attribution'));
 
     renderTimeline(document.getElementById('chart-timeline'), s.time_series, s.bucket_seconds);
 
@@ -511,15 +795,18 @@
         return '';
       },
       onClick: (it) => applyQuickFilter('status', it.name),
+      onExclude: (it) => appendExcludeFilter('status', it.name),
     });
 
     renderBarList(document.getElementById('chart-paths'), s.top_paths, {
       onClick: (it) => applyQuickFilter('path', it.name),
+      onExclude: (it) => appendExcludeFilter('path', it.name),
     });
 
     renderBarList(document.getElementById('chart-vhosts'), s.top_vhosts, {
       fillClass: 'gold',
       onClick: (it) => applyQuickFilter('vhost', it.name),
+      onExclude: (it) => appendExcludeFilter('vhost', it.name),
     });
 
     renderBarList(document.getElementById('chart-referers'), s.top_referers, {
@@ -538,6 +825,7 @@
           return `<span class="mono">${flag ? flag + ' ' : ''}${escapeHtml(r.ip)}</span>${net}${org}`;
         },
         onClick: (it) => applyQuickFilter('ip', it.name),
+        onExclude: (it) => appendExcludeFilter('ip', it.name),
       }
     );
   }
@@ -551,6 +839,7 @@
     renderBarList(document.getElementById('chart-networks'), s.top_network_types, {
       fillClassFn: (it) => (it.name === 'cloud' ? 'gold' : it.name === 'cdn' ? 'bot' : 'success'),
       onClick: (it) => applyQuickFilter('network', it.name),
+      onExclude: (it) => appendExcludeFilter('network', it.name),
     });
     renderBarList(document.getElementById('chart-orgs'), s.top_orgs, {
       labelFn: (it) => `${escapeHtml(it.name)} ${it.extra ? `<span class="badge badge-subtle mono">${escapeHtml(it.extra)}</span>` : ''}`,
@@ -598,30 +887,12 @@
           <td class="mono small">${flag ? flag + ' ' : ''}${escapeHtml(row.ip)}${row.country ? `<div class="muted">${escapeHtml(row.country)}</div>` : ''}</td>
           <td>${attrBadge}${netBadge}</td>
           <td class="mono small">${fmtBytes(row.body_bytes)}</td>`;
-        tr.addEventListener('click', () => openRequestDetail(row));
+        tr.addEventListener('click', () => openRequestInspector(row));
         tbody.appendChild(tr);
       });
     } catch (err) {
       toast(err.message, 'error');
     }
-  }
-
-  function openRequestDetail(row) {
-    const body = document.createElement('pre');
-    body.className = 'code-out';
-    body.textContent = JSON.stringify(row, null, 2);
-    const foot = document.createElement('div');
-    foot.className = 'form-actions';
-    const bFilterIP = document.createElement('button');
-    bFilterIP.className = 'btn btn-secondary btn-sm';
-    bFilterIP.textContent = `Filter IP: ${row.ip}`;
-    bFilterIP.addEventListener('click', () => { closeModal(); applyQuickFilter('ip', row.ip); });
-    const bClose = document.createElement('button');
-    bClose.className = 'btn btn-primary btn-sm';
-    bClose.textContent = 'Close';
-    bClose.addEventListener('click', closeModal);
-    foot.append(bFilterIP, bClose);
-    openModal({ title: `${row.method} ${row.path} (${row.status})`, bodyEl: body, footerEl: foot });
   }
 
   async function loadSyncRuns() {
@@ -633,41 +904,91 @@
     }
   }
 
-  async function loadSettings() {
+  async function loadSettings(populateForm = true) {
     try {
       const res = await request('/api/settings');
       const s = res.settings || {};
-      document.getElementById('s-geo-mode').value = s.geo_mode || 'hybrid';
-      document.getElementById('s-city-mmdb').value = s.mmdb_city_path || '';
-      document.getElementById('s-asn-mmdb').value = s.mmdb_asn_path || '';
-      document.getElementById('s-geo-endpoint').value = s.geo_endpoint || '';
-      document.getElementById('s-ssh-config').value = s.ssh_config_path || '';
-      document.getElementById('s-known-hosts').value = s.known_hosts_path || '';
-      document.getElementById('s-retention').value = s.retention_days ?? 90;
-      document.getElementById('s-auto-sync').checked = Boolean(s.auto_sync_on_start);
-      renderGeoStatus(res.geo_status);
+      state.settings = s;
+      if (populateForm) {
+        document.getElementById('s-geo-mode').value = s.geo_mode || 'hybrid';
+        document.getElementById('s-city-mmdb').value = s.mmdb_city_path || '';
+        document.getElementById('s-asn-mmdb').value = s.mmdb_asn_path || '';
+        document.getElementById('s-geo-endpoint').value = s.geo_endpoint || '';
+        document.getElementById('s-ssh-config').value = s.ssh_config_path || '';
+        document.getElementById('s-known-hosts').value = s.known_hosts_path || '';
+        document.getElementById('s-retention').value = s.retention_days ?? 90;
+        document.getElementById('s-sync-focus').checked = s.sync_on_focus !== false;
+        document.getElementById('s-auto-sync').checked = Boolean(s.auto_sync_on_start);
+        renderGeoStatus(res.geo_status);
+      }
     } catch (err) {
-      toast(err.message, 'error');
+      if (populateForm) toast(err.message, 'error');
     }
   }
 
   function renderGeoStatus(gs) {
     const box = document.getElementById('geo-status-box');
-    if (!gs) return;
+    if (!gs || !box) return;
     box.innerHTML = `
       <div><strong>Geo Mode:</strong> <span class="mono">${escapeHtml(gs.mode)}</span></div>
       <div>City/Country MMDB: ${gs.city_loaded ? '<span class="badge badge-ok">Loaded</span>' : (gs.city_error ? `<span class="badge badge-error">${escapeHtml(gs.city_error)}</span>` : '<span class="muted">Not configured</span>')}</div>
       <div>ASN MMDB: ${gs.asn_loaded ? '<span class="badge badge-ok">Loaded</span>' : (gs.asn_error ? `<span class="badge badge-error">${escapeHtml(gs.asn_error)}</span>` : '<span class="muted">Not configured</span>')}</div>`;
   }
 
-  function switchTab(tab) {
+  async function triggerSyncAll(trigger = 'manual') {
+    if (state.syncingAll) return;
+    if (trigger === 'focus') {
+      if (state.settings.sync_on_focus === false) return;
+      if (!state.servers.some((s) => s.enabled)) return;
+      if (Date.now() - state.lastFocusSyncAt < 15000) return;
+    }
+
+    state.syncingAll = true;
+    const btn = document.getElementById('btn-sync-all');
+    const lbl = btn ? btn.querySelector('.btn-label') : null;
+    if (btn) btn.disabled = true;
+    if (lbl) lbl.textContent = window.I18N.t('action.syncing');
+
+    try {
+      const res = await request(`/api/sync/all?trigger=${encodeURIComponent(trigger)}`, { method: 'POST' });
+      const runs = res.runs || [];
+      const inserted = runs.reduce((a, r) => a + (r.rows_inserted || 0), 0);
+      const errs = runs.filter((r) => r.status !== 'ok').length;
+      state.lastFocusSyncAt = Date.now();
+      if (trigger === 'manual') {
+        toast(`Synced ${runs.length} server(s): +${fmtNum(inserted)} rows${errs ? ` (${errs} error)` : ''}`, errs ? 'error' : 'ok');
+        await reloadAll();
+      } else if (inserted > 0) {
+        toast(`焦點自動同步：新增 +${fmtNum(inserted)} 筆日誌`, 'ok');
+        await reloadAll();
+      } else if (errs > 0) {
+        await loadServers();
+      }
+    } catch (err) {
+      if (trigger === 'manual') toast(err.message, 'error');
+    } finally {
+      state.syncingAll = false;
+      if (btn) btn.disabled = false;
+      if (lbl) lbl.textContent = window.I18N.t('action.syncAll');
+    }
+  }
+
+  function switchTab(tab, updateHash = true) {
+    if (!VALID_TABS.includes(tab)) tab = 'overview';
     state.tab = tab;
+    if (updateHash && location.hash !== `#${tab}`) {
+      history.replaceState(null, '', `#${tab}`);
+    }
     document.querySelectorAll('.nav-link').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
     const showContext = ['overview', 'attribution', 'requests'].includes(tab);
     document.getElementById('context-bar').classList.toggle('hidden', !showContext);
-    if (!showContext) document.getElementById('filter-drawer').classList.add('hidden');
+    if (!showContext) {
+      document.getElementById('filter-drawer').classList.add('hidden');
+      document.getElementById('range-notice').classList.add('hidden');
+    }
     document.getElementById('onboarding-banner').classList.toggle('hidden', state.servers.length > 0 || !showContext);
+    renderFilterChips();
     refreshActiveTab();
   }
 
@@ -685,7 +1006,7 @@
         await loadSyncRuns();
         break;
       case 'settings':
-        await loadSettings();
+        await loadSettings(true);
         break;
     }
   }
@@ -720,16 +1041,23 @@
     };
   }
 
-  function applyTheme(scheme) {
-    document.documentElement.setAttribute('data-color-scheme', scheme);
-    const btn = document.getElementById('btn-theme');
-    if (btn) btn.textContent = scheme === 'dark' ? '☀' : '☾';
-  }
-
-  function initTheme() {
-    const saved = localStorage.getItem('hoshi_logs_theme');
-    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    applyTheme(saved || (prefersDark ? 'dark' : 'light'));
+  function openShortcutsModal() {
+    const body = document.createElement('div');
+    body.className = 'shortcuts-grid';
+    const items = [
+      ['/', '聚焦快速搜尋列'],
+      ['1 – 5', '切換分頁（觀測台 / 歸因 / 明細 / 主機 / 設定）'],
+      ['G', '展開／關閉全螢幕 3D 地球儀'],
+      ['R', '重新整理目前檢視'],
+      ['Alt + 點擊排行', '快速排除該項目（加入 ! 過濾）'],
+      ['Esc', '關閉抽屜、彈窗或 3D 地球儀'],
+    ];
+    body.innerHTML = items.map(([k, desc]) => `<kbd class="kbd-key">${escapeHtml(k)}</kbd><span>${escapeHtml(desc)}</span>`).join('');
+    const foot = document.createElement('button');
+    foot.className = 'btn btn-primary btn-sm';
+    foot.textContent = 'Close';
+    foot.addEventListener('click', closeModal);
+    openModal({ title: 'Keyboard Shortcuts', bodyEl: body, footerEl: foot });
   }
 
   function bindEvents() {
@@ -743,16 +1071,58 @@
     });
 
     document.querySelectorAll('#range-buttons .range-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.range = btn.getAttribute('data-range');
-        state.page = 0;
-        document.querySelectorAll('#range-buttons .range-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        refreshActiveTab();
-      });
+      btn.addEventListener('click', () => setRange(btn.getAttribute('data-range'), true));
     });
 
+    document.getElementById('btn-range-switch-all').addEventListener('click', () => setRange('all', true));
+
+    // Inline Quick Search (debounced live filter + Enter)
+    const quickSearch = document.getElementById('quick-search');
+    const quickClear = document.getElementById('btn-quick-search-clear');
+    let searchTimer = null;
+    quickSearch.addEventListener('input', () => {
+      const val = quickSearch.value.trim();
+      quickClear.classList.toggle('hidden', !val);
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => applyQuickFilter('q', val), 260);
+    });
+    quickSearch.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        clearTimeout(searchTimer);
+        applyQuickFilter('q', quickSearch.value.trim());
+      } else if (ev.key === 'Escape') {
+        quickSearch.blur();
+      }
+    });
+    quickClear.addEventListener('click', () => applyQuickFilter('q', ''));
+
+    // Filter Drawer + Enter-to-Apply + Smart Presets
     document.getElementById('btn-toggle-filters').addEventListener('click', () => {
       document.getElementById('filter-drawer').classList.toggle('hidden');
+    });
+    document.getElementById('filter-drawer').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        readFilterInputs();
+        renderFilterChips();
+        state.page = 0;
+        refreshActiveTab();
+      }
+    });
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-preset');
+        Object.keys(state.filters).forEach((k) => { state.filters[k] = ''; });
+        if (preset === 'errors') state.filters.status = 'err';
+        else if (preset === 'humans') state.filters.client_type = 'human';
+        else if (preset === 'bots') state.filters.client_type = '!human';
+        else if (preset === 'ai_bots') state.filters.client_type = 'ai_bot';
+        else if (preset === 'cloud') state.filters.network = 'cloud';
+        syncFilterInputs();
+        renderFilterChips();
+        state.page = 0;
+        refreshActiveTab();
+      });
     });
 
     document.getElementById('btn-apply-filters').addEventListener('click', () => {
@@ -761,23 +1131,78 @@
       state.page = 0;
       refreshActiveTab();
     });
-
-    document.getElementById('btn-clear-filters').addEventListener('click', () => {
-      Object.keys(state.filters).forEach((k) => { state.filters[k] = ''; });
-      syncFilterInputs();
-      renderFilterChips();
-      state.page = 0;
-      refreshActiveTab();
-    });
+    document.getElementById('btn-clear-filters').addEventListener('click', clearAllFilters);
 
     document.getElementById('btn-refresh').addEventListener('click', () => reloadAll());
     document.getElementById('btn-refresh-runs').addEventListener('click', () => loadSyncRuns());
+    document.getElementById('btn-sync-all').addEventListener('click', () => triggerSyncAll('manual'));
+    document.getElementById('btn-shortcuts').addEventListener('click', openShortcutsModal);
+
+    // 6 Bloom Palette Swatches (header dock + inside Appearance menu)
+    document.querySelectorAll('[data-bloom-opt]').forEach((dot) => {
+      dot.addEventListener('click', () => {
+        if (window.ThemeCtrl) window.ThemeCtrl.setBloom(dot.getAttribute('data-bloom-opt'));
+      });
+    });
+
+    // Custom Frosted Glass Popover: Language
+    const langTrigger = document.getElementById('btn-lang-trigger');
+    const langMenu = document.getElementById('lang-menu');
+    langTrigger.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      togglePopover(langTrigger, langMenu);
+    });
+    langMenu.querySelectorAll('[data-lang-opt]').forEach((opt) => {
+      opt.addEventListener('click', () => {
+        window.I18N.setLang(opt.getAttribute('data-lang-opt'));
+        syncLangControls();
+        syncAppearanceControls();
+        closePopovers();
+        renderServerPills();
+        if (state.stats) {
+          renderOverview(state.stats);
+          renderAttribution(state.stats);
+          syncGlobes();
+        }
+      });
+    });
+
+    // Custom Frosted Glass Popover: 3-Way Appearance (Light / Dark / System)
+    const modeTrigger = document.getElementById('btn-mode-trigger');
+    const modeMenu = document.getElementById('mode-menu');
+    modeTrigger.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      togglePopover(modeTrigger, modeMenu);
+    });
+    modeMenu.querySelectorAll('[data-mode-opt]').forEach((opt) => {
+      opt.addEventListener('click', () => {
+        if (window.ThemeCtrl) window.ThemeCtrl.setMode(opt.getAttribute('data-mode-opt'));
+        closePopovers();
+      });
+    });
+
+    window.addEventListener('hoshi:appearance', syncAppearanceControls);
+
+    document.addEventListener('click', (ev) => {
+      if (state.openPopover && !state.openPopover.menu.contains(ev.target) && !state.openPopover.trigger.contains(ev.target)) {
+        closePopovers();
+      }
+    });
 
     // 3D Globe Controls
     document.getElementById('btn-expand-globe').addEventListener('click', () => openExpandedGlobe(''));
     document.getElementById('btn-open-globe-dist').addEventListener('click', () => openExpandedGlobe(''));
     document.getElementById('btn-hero-reset').addEventListener('click', () => {
       if (state.heroGlobe) state.heroGlobe.resetView();
+    });
+    document.getElementById('btn-exp-reset').addEventListener('click', () => {
+      if (state.expandedGlobe) state.expandedGlobe.resetView();
+    });
+    document.getElementById('btn-exp-zoom-in').addEventListener('click', () => {
+      if (state.expandedGlobe) state.expandedGlobe.zoomBy(1.22);
+    });
+    document.getElementById('btn-exp-zoom-out').addEventListener('click', () => {
+      if (state.expandedGlobe) state.expandedGlobe.zoomBy(0.82);
     });
     document.getElementById('btn-hero-spin').addEventListener('click', (ev) => {
       state.globeSpinOn = !state.globeSpinOn;
@@ -794,7 +1219,7 @@
       state.globeArcsOn = !state.globeArcsOn;
       if (state.heroGlobe) state.heroGlobe.setShowArcs(state.globeArcsOn);
       if (state.expandedGlobe) state.expandedGlobe.setShowArcs(state.globeArcsOn);
-      ev.currentTarget.style.opacity = state.globeArcsOn ? '1' : '0.5';
+      ev.currentTarget.classList.toggle('btn-dimmed', !state.globeArcsOn);
     });
     document.getElementById('btn-exp-close').addEventListener('click', closeExpandedGlobe);
     document.getElementById('globe-overlay').addEventListener('click', (ev) => {
@@ -815,45 +1240,15 @@
       });
     });
 
-    document.getElementById('btn-sync-all').addEventListener('click', async (ev) => {
-      const btn = ev.currentTarget;
-      btn.disabled = true;
-      const lbl = btn.querySelector('.btn-label');
-      lbl.textContent = window.I18N.t('action.syncing');
-      try {
-        const res = await request('/api/sync/all', { method: 'POST' });
-        const runs = res.runs || [];
-        const inserted = runs.reduce((a, r) => a + (r.rows_inserted || 0), 0);
-        const errs = runs.filter((r) => r.status !== 'ok').length;
-        toast(`Synced ${runs.length} server(s): +${fmtNum(inserted)} rows${errs ? ` (${errs} error)` : ''}`, errs ? 'error' : 'ok');
-        await reloadAll();
-      } catch (err) {
-        toast(err.message, 'error');
-      } finally {
-        btn.disabled = false;
-        lbl.textContent = window.I18N.t('action.syncAll');
-      }
+    // Ledger Pagination & Page Size
+    document.querySelectorAll('#req-page-size [data-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pageSize = Number(btn.getAttribute('data-size')) || 50;
+        state.page = 0;
+        document.querySelectorAll('#req-page-size [data-size]').forEach((b) => b.classList.toggle('active', b === btn));
+        loadRequests();
+      });
     });
-
-    document.getElementById('btn-theme').addEventListener('click', () => {
-      const cur = document.documentElement.getAttribute('data-color-scheme');
-      const next = cur === 'dark' ? 'light' : 'dark';
-      applyTheme(next);
-      localStorage.setItem('hoshi_logs_theme', next);
-    });
-
-    const langSelect = document.getElementById('lang-select');
-    langSelect.value = window.I18N.lang;
-    langSelect.addEventListener('change', () => {
-      window.I18N.setLang(langSelect.value);
-      renderServerPills();
-      if (state.stats) {
-        renderOverview(state.stats);
-        renderAttribution(state.stats);
-        syncGlobes();
-      }
-    });
-
     document.getElementById('btn-prev-page').addEventListener('click', () => {
       if (state.page > 0) { state.page--; loadRequests(); }
     });
@@ -862,11 +1257,19 @@
       loadRequests();
     });
 
+    // Request Inspector Drawer close
+    document.getElementById('inspector-close').addEventListener('click', closeRequestInspector);
+    document.getElementById('inspector-backdrop').addEventListener('click', (ev) => {
+      if (ev.target.id === 'inspector-backdrop') closeRequestInspector();
+    });
+
+    // Servers modals
     document.getElementById('btn-add-server').addEventListener('click', () => window.ServersUI.openServerModal(null, reloadAll));
     document.getElementById('btn-onboard-add').addEventListener('click', () => window.ServersUI.openServerModal(null, reloadAll));
     document.getElementById('btn-import-ssh').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll));
     document.getElementById('btn-onboard-ssh-import').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll));
 
+    // Settings
     document.getElementById('settings-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       try {
@@ -880,9 +1283,11 @@
             ssh_config_path: document.getElementById('s-ssh-config').value.trim(),
             known_hosts_path: document.getElementById('s-known-hosts').value.trim(),
             retention_days: Number(document.getElementById('s-retention').value) || 0,
+            sync_on_focus: document.getElementById('s-sync-focus').checked,
             auto_sync_on_start: document.getElementById('s-auto-sync').checked,
           },
         });
+        state.settings = res.settings || state.settings;
         renderGeoStatus(res.geo_status);
         toast('Settings saved', 'ok');
       } catch (err) {
@@ -925,24 +1330,73 @@
     document.getElementById('modal-backdrop').addEventListener('click', (ev) => {
       if (ev.target.id === 'modal-backdrop') closeModal();
     });
+
+    // Auto-sync immediately when browser tab or window regains focus!
+    const handleRegainFocus = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSyncAll('focus');
+      }
+    };
+    window.addEventListener('focus', handleRegainFocus);
+    document.addEventListener('visibilitychange', handleRegainFocus);
+
+    // URL Hash Sync
+    window.addEventListener('hashchange', () => {
+      const h = location.hash.replace(/^#/, '');
+      if (VALID_TABS.includes(h) && h !== state.tab) switchTab(h, false);
+    });
+
+    // Global Keyboard Shortcuts
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        closePopovers();
         closeModal();
+        closeRequestInspector();
         closeExpandedGlobe();
+        return;
+      }
+      const tag = (ev.target && ev.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) {
+        return;
+      }
+      if (ev.key === '/') {
+        ev.preventDefault();
+        if (!['overview', 'attribution', 'requests'].includes(state.tab)) switchTab('overview');
+        quickSearch.focus();
+      } else if (ev.key === '?') {
+        ev.preventDefault();
+        openShortcutsModal();
+      } else if (ev.key === 'g' || ev.key === 'G') {
+        ev.preventDefault();
+        if (state.globeOverlayOpen) closeExpandedGlobe();
+        else openExpandedGlobe('');
+      } else if (ev.key === 'r' || ev.key === 'R') {
+        ev.preventDefault();
+        reloadAll();
+      } else if (ev.key >= '1' && ev.key <= '5') {
+        ev.preventDefault();
+        switchTab(VALID_TABS[Number(ev.key) - 1]);
       }
     });
   }
 
   async function boot() {
-    initTheme();
     window.I18N.apply();
+    syncAppearanceControls();
+    syncLangControls();
     bindEvents();
     initHeroGlobe();
     try {
       const h = await request('/api/health');
       document.getElementById('app-version').textContent = h.version || 'dev';
     } catch (_) {}
-    await reloadAll();
+    await loadSettings(false);
+    const initialTab = location.hash.replace(/^#/, '');
+    if (VALID_TABS.includes(initialTab)) {
+      switchTab(initialTab, false);
+    } else {
+      await reloadAll();
+    }
     connectSSE();
   }
 

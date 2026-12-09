@@ -81,6 +81,7 @@ type LogSource struct {
 	Name           string              `json:"name"`
 	Path           string              `json:"path"`         // remote or local file or dir path
 	GlobPattern    string              `json:"glob_pattern"` // optional basename glob when Path is a directory
+	Recursive      bool                `json:"recursive"`    // recursively scan subdirectories when Path is a directory
 	Format         parser.FormatConfig `json:"format"`
 	ReadCompressed bool                `json:"read_compressed"` // one-shot read .gz / .bz2 / .xz archives
 	Enabled        bool                `json:"enabled"`
@@ -129,6 +130,7 @@ type AppSettings struct {
 	GeoEndpoint     string   `json:"geo_endpoint"`
 	DefaultPollSec  int      `json:"default_poll_sec"`   // default polling interval for new servers
 	AutoSyncOnStart bool     `json:"auto_sync_on_start"` // trigger sync on launch
+	SyncOnFocus     bool     `json:"sync_on_focus"`      // automatically pull incremental logs when window regains focus
 	SSHConfigPath   string   `json:"ssh_config_path"`    // override ~/.ssh/config if set
 	KnownHostsPath  string   `json:"known_hosts_path"`   // override ~/.ssh/known_hosts if set
 	Keywords        []string `json:"keywords"`           // optional highlight/track keywords
@@ -142,6 +144,7 @@ func DefaultSettings() AppSettings {
 		GeoEndpoint:     geo.DefaultOnlineEndpoint,
 		DefaultPollSec:  0, // manual-first for local tool; user can enable periodic polling per server
 		AutoSyncOnStart: false,
+		SyncOnFocus:     true,
 		Keywords:        []string{},
 	}
 }
@@ -223,6 +226,7 @@ func (s *Store) migrate() error {
 			name TEXT NOT NULL,
 			path TEXT NOT NULL,
 			glob_pattern TEXT NOT NULL DEFAULT '',
+			recursive INTEGER NOT NULL DEFAULT 0,
 			format_engine TEXT NOT NULL DEFAULT 'auto',
 			format_preset TEXT NOT NULL DEFAULT '',
 			format_pattern TEXT NOT NULL DEFAULT '',
@@ -322,7 +326,11 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`ALTER TABLE log_sources ADD COLUMN recursive INTEGER NOT NULL DEFAULT 0`)
+	return nil
 }
 
 func newID(prefix string) string {
@@ -626,10 +634,10 @@ func (s *Store) CreateSource(src LogSource) (LogSource, error) {
 	src.UpdatedAt = now
 	_, err := s.db.Exec(`
 		INSERT INTO log_sources (
-			id, server_id, name, path, glob_pattern, format_engine, format_preset,
+			id, server_id, name, path, glob_pattern, recursive, format_engine, format_preset,
 			format_pattern, read_compressed, enabled, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		src.ID, src.ServerID, src.Name, src.Path, src.GlobPattern,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		src.ID, src.ServerID, src.Name, src.Path, src.GlobPattern, boolToInt(src.Recursive),
 		src.Format.Engine, src.Format.Preset, src.Format.Pattern,
 		boolToInt(src.ReadCompressed), boolToInt(src.Enabled), src.CreatedAt, src.UpdatedAt,
 	)
@@ -649,10 +657,10 @@ func (s *Store) UpdateSource(src LogSource) (LogSource, error) {
 	src.UpdatedAt = time.Now().UTC().Unix()
 	res, err := s.db.Exec(`
 		UPDATE log_sources SET
-			name = ?, path = ?, glob_pattern = ?, format_engine = ?, format_preset = ?,
+			name = ?, path = ?, glob_pattern = ?, recursive = ?, format_engine = ?, format_preset = ?,
 			format_pattern = ?, read_compressed = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
-		src.Name, src.Path, src.GlobPattern, src.Format.Engine, src.Format.Preset,
+		src.Name, src.Path, src.GlobPattern, boolToInt(src.Recursive), src.Format.Engine, src.Format.Preset,
 		src.Format.Pattern, boolToInt(src.ReadCompressed), boolToInt(src.Enabled), src.UpdatedAt, src.ID,
 	)
 	if err != nil {
@@ -688,7 +696,7 @@ func (s *Store) DeleteSource(id string, purgeRequests bool) error {
 func (s *Store) ListSources(serverID string) ([]LogSource, error) {
 	var rows *sql.Rows
 	var err error
-	const q = `SELECT id, server_id, name, path, glob_pattern, format_engine, format_preset, format_pattern, read_compressed, enabled, created_at, updated_at FROM log_sources`
+	const q = `SELECT id, server_id, name, path, glob_pattern, recursive, format_engine, format_preset, format_pattern, read_compressed, enabled, created_at, updated_at FROM log_sources`
 	if serverID != "" {
 		rows, err = s.db.Query(q+` WHERE server_id = ? ORDER BY created_at`, serverID)
 	} else {
@@ -702,14 +710,15 @@ func (s *Store) ListSources(serverID string) ([]LogSource, error) {
 	var out []LogSource
 	for rows.Next() {
 		var src LogSource
-		var readComp, enabled int
+		var recursive, readComp, enabled int
 		if err := rows.Scan(
-			&src.ID, &src.ServerID, &src.Name, &src.Path, &src.GlobPattern,
+			&src.ID, &src.ServerID, &src.Name, &src.Path, &src.GlobPattern, &recursive,
 			&src.Format.Engine, &src.Format.Preset, &src.Format.Pattern,
 			&readComp, &enabled, &src.CreatedAt, &src.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		src.Recursive = recursive != 0
 		src.ReadCompressed = readComp != 0
 		src.Enabled = enabled != 0
 		out = append(out, src)

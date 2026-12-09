@@ -317,3 +317,128 @@ func TestMultiServerSSH_TOFU_Incremental_Rotation_And_Gzip(t *testing.T) {
 		t.Fatalf("frankfurt verification failed: %+v", resF)
 	}
 }
+
+func TestRecursiveMultiSiteDiscovery_SFTP_And_Local(t *testing.T) {
+	workDir := t.TempDir()
+	keyPath, clientPub := generateClientKeyFile(t, workDir)
+
+	// Build nested per-site log hierarchy:
+	//   sites/blog/access.log        (match)
+	//   sites/blog/error.log         (skip)
+	//   sites/api/v1/api.access.log  (match, depth 3)
+	//   sites/static/notes.txt       (skip)
+	sitesRoot := filepath.Join(workDir, "sites")
+	_ = os.MkdirAll(filepath.Join(sitesRoot, "blog"), 0755)
+	_ = os.MkdirAll(filepath.Join(sitesRoot, "api", "v1"), 0755)
+	_ = os.MkdirAll(filepath.Join(sitesRoot, "static"), 0755)
+
+	_ = os.WriteFile(filepath.Join(sitesRoot, "blog", "access.log"), []byte(
+		`blog.hoshi.moe 203.0.113.10 - - [10/Dec/2026:05:10:00 +0000] "GET /blog HTTP/2.0" 200 1200 "-" "Mozilla/5.0"`+"\n",
+	), 0644)
+	_ = os.WriteFile(filepath.Join(sitesRoot, "blog", "error.log"), []byte(
+		`2026/12/10 05:10:00 [error] upstream timed out`+"\n",
+	), 0644)
+	_ = os.WriteFile(filepath.Join(sitesRoot, "api", "v1", "api.access.log"), []byte(
+		`api.hoshi.moe 198.51.100.22 - - [10/Dec/2026:05:11:00 +0000] "POST /v1/ping HTTP/2.0" 201 64 "-" "curl/8.7.1"`+"\n",
+	), 0644)
+	_ = os.WriteFile(filepath.Join(sitesRoot, "static", "notes.txt"), []byte("ignore me\n"), 0644)
+
+	mockSSH := startMockSFTPServer(t, workDir, clientPub)
+	defer mockSSH.closeFn()
+
+	st, err := storage.New(filepath.Join(workDir, "recursive.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	settings := storage.DefaultSettings()
+	settings.KnownHostsPath = filepath.Join(workDir, "empty_kh")
+	settings.SSHConfigPath = filepath.Join(workDir, "empty_cfg")
+	_ = st.SaveSettings(settings)
+
+	// 1. SFTP recursive vs non-recursive
+	srvSFTPRec, err := st.CreateServer(storage.Server{
+		Name:              "sftp-recursive",
+		Transport:         storage.TransportSSH,
+		Host:              "127.0.0.1",
+		Port:              mockSSH.port,
+		Username:          "deploy",
+		IdentityFile:      keyPath,
+		HostKeyPolicy:     storage.HostKeyTOFU,
+		PinnedFingerprint: mockSSH.hostFP,
+		ReadMode:          storage.ReadModeSFTP,
+		Enabled:           true,
+		Sources: []storage.LogSource{{
+			Name:        "all-sites",
+			Path:        "sites",
+			GlobPattern: "*access*.log*",
+			Recursive:   true,
+			Format:      parser.FormatConfig{Engine: "auto"},
+			Enabled:     true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srvSFTPFlat, err := st.CreateServer(storage.Server{
+		Name:              "sftp-flat",
+		Transport:         storage.TransportSSH,
+		Host:              "127.0.0.1",
+		Port:              mockSSH.port,
+		Username:          "deploy",
+		IdentityFile:      keyPath,
+		HostKeyPolicy:     storage.HostKeyTOFU,
+		PinnedFingerprint: mockSSH.hostFP,
+		ReadMode:          storage.ReadModeSFTP,
+		Enabled:           true,
+		Sources: []storage.LogSource{{
+			Name:        "flat-sites",
+			Path:        "sites",
+			GlobPattern: "*access*.log*",
+			Recursive:   false,
+			Format:      parser.FormatConfig{Engine: "auto"},
+			Enabled:     true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. LocalFS recursive (exercises FastRecursiveWalker)
+	srvLocalRec, err := st.CreateServer(storage.Server{
+		Name:      "local-recursive",
+		Transport: storage.TransportLocal,
+		Enabled:   true,
+		Sources: []storage.LogSource{{
+			Name:        "local-sites",
+			Path:        sitesRoot,
+			GlobPattern: "*access*.log*",
+			Recursive:   true,
+			Format:      parser.FormatConfig{Engine: "auto"},
+			Enabled:     true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	mgr := syncer.New(ctx, st, nil)
+
+	runRec := mgr.SyncServer(ctx, srvSFTPRec.ID, "test")
+	if runRec.Status != "ok" || runRec.FilesScanned != 2 || runRec.RowsInserted != 2 {
+		t.Fatalf("expected SFTP recursive to scan 2 files and insert 2 rows, got %+v", runRec)
+	}
+
+	runFlat := mgr.SyncServer(ctx, srvSFTPFlat.ID, "test")
+	if runFlat.Status != "ok" || runFlat.FilesScanned != 0 || runFlat.RowsInserted != 0 {
+		t.Fatalf("expected SFTP non-recursive to scan 0 nested files, got %+v", runFlat)
+	}
+
+	runLocal := mgr.SyncServer(ctx, srvLocalRec.ID, "test")
+	if runLocal.Status != "ok" || runLocal.FilesScanned != 2 || runLocal.RowsInserted != 2 {
+		t.Fatalf("expected Local recursive to scan 2 files and insert 2 rows, got %+v", runLocal)
+	}
+}

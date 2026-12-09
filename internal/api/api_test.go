@@ -171,3 +171,55 @@ func TestGeoAndCountryDetailEndpoints(t *testing.T) {
 		t.Fatalf("unexpected country detail: %+v", detail)
 	}
 }
+
+func TestSmartEmptyRange_StatusErr_And_FocusTrigger(t *testing.T) {
+	h, st, dir := setupTestAPI(t)
+
+	logFile := filepath.Join(dir, "hist.log")
+	_ = os.WriteFile(logFile, []byte(
+		`203.0.113.10 - - [10/Jan/2024:05:10:00 +0000] "GET /ok HTTP/2.0" 200 100 "-" "Mozilla/5.0"`+"\n"+
+			`203.0.113.11 - - [10/Jan/2024:05:11:00 +0000] "GET /missing HTTP/2.0" 404 40 "-" "Mozilla/5.0"`+"\n"+
+			`203.0.113.12 - - [10/Jan/2024:05:12:00 +0000] "GET /boom HTTP/2.0" 502 20 "-" "curl/8.7.1"`+"\n",
+	), 0644)
+
+	_, err := st.CreateServer(storage.Server{
+		Name: "hist-node", Transport: storage.TransportLocal, Enabled: true,
+		Sources: []storage.LogSource{{Name: "hist", Path: logFile, Enabled: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger focus auto-sync via ?trigger=focus
+	recSync := httptest.NewRecorder()
+	h.ServeHTTP(recSync, httptest.NewRequest(http.MethodPost, "/api/sync/all?trigger=focus", nil))
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("sync/all?trigger=focus = %d: %s", recSync.Code, recSync.Body.String())
+	}
+	runs, err := st.ListSyncRuns("", 10)
+	if err != nil || len(runs) != 1 || runs[0].Trigger != "focus" {
+		t.Fatalf("expected 1 sync run with trigger=focus, got %+v (err=%v)", runs, err)
+	}
+
+	// Query narrow empty range=1h -> TotalRequests == 0, but CorpusTotal == 3!
+	recStats := httptest.NewRecorder()
+	h.ServeHTTP(recStats, httptest.NewRequest(http.MethodGet, "/api/stats?range=1h", nil))
+	var stats storage.StatsResult
+	if err := json.Unmarshal(recStats.Body.Bytes(), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalRequests != 0 || stats.CorpusTotal != 3 || stats.CorpusLatestUnix <= 0 {
+		t.Fatalf("expected empty 1h window with CorpusTotal=3, got %+v", stats)
+	}
+
+	// Query status=err -> returns BOTH 404 and 502 rows (4xx+5xx)
+	recErr := httptest.NewRecorder()
+	h.ServeHTTP(recErr, httptest.NewRequest(http.MethodGet, "/api/requests?range=all&status=err", nil))
+	var qr storage.QueryResult
+	if err := json.Unmarshal(recErr.Body.Bytes(), &qr); err != nil {
+		t.Fatal(err)
+	}
+	if qr.Total != 2 {
+		t.Fatalf("expected 2 error rows for status=err, got %+v", qr)
+	}
+}

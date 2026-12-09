@@ -1,5 +1,5 @@
 (() => {
-  const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, fmtRelative, toast, openModal, closeModal } = window.API;
+  const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, fmtRelative, toast, openModal, closeModal, confirmDialog } = window.API;
 
   function statusBadge(status, tailing) {
     if (tailing) return '<span class="badge badge-warn">Tailing</span>';
@@ -11,10 +11,34 @@
     }
   }
 
+  function parseMultiPaths(raw) {
+    return String(raw || '')
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function buildSourcesFromPaths(paths, globPattern, recursive, readCompressed) {
+    return paths.map((p) => {
+      const clean = p.replace(/[\\/]+$/, '');
+      const base = clean.split(/[\\/]/).pop() || 'logs';
+      const looksLikeFile = /\.(log|txt|gz|bz2|xz|json)$/i.test(base);
+      return {
+        name: base,
+        path: p,
+        glob_pattern: looksLikeFile ? '' : (globPattern || ''),
+        recursive: looksLikeFile ? false : Boolean(recursive),
+        format: { engine: 'auto' },
+        read_compressed: Boolean(readCompressed),
+        enabled: true,
+      };
+    });
+  }
+
   function renderServerCards(host, servers, onChanged) {
     host.innerHTML = '';
     if (!servers || servers.length === 0) {
-      host.innerHTML = `<div class="card muted small">${escapeHtml(window.I18N.t('empty.noData'))}</div>`;
+      host.innerHTML = `<div class="glass-panel muted small">${escapeHtml(window.I18N.t('empty.noData'))}</div>`;
       return;
     }
 
@@ -34,6 +58,7 @@
             <div class="source-item" data-source-id="${escapeHtml(src.id)}">
               <div class="source-path" title="${escapeHtml(src.path)}">
                 <strong>${escapeHtml(src.name)}</strong> · ${escapeHtml(src.path)}${src.glob_pattern ? ` (${escapeHtml(src.glob_pattern)})` : ''}
+                ${src.recursive ? '<span class="badge badge-accent">recursive</span>' : ''}
                 <span class="badge badge-subtle">${escapeHtml(src.format.engine || 'auto')}</span>
               </div>
               <div>
@@ -42,6 +67,27 @@
               </div>
             </div>`).join('')
         : `<div class="muted small">${escapeHtml(window.I18N.t('servers.noSources'))}</div>`;
+
+      // Actionable error recovery hints
+      let errorHtml = '';
+      if (srv.last_error) {
+        const lowerErr = srv.last_error.toLowerCase();
+        const actions = [];
+        if (lowerErr.includes('untrusted ssh host key') || lowerErr.includes('fingerprint')) {
+          actions.push('<button type="button" class="btn btn-secondary btn-sm btn-err-trust">檢視並信任指紋</button>');
+        }
+        if (lowerErr.includes('permission denied') && srv.transport === 'ssh' && !srv.use_sudo) {
+          actions.push('<button type="button" class="btn btn-secondary btn-sm btn-err-sudo">啟用 sudo -n 讀取</button>');
+        }
+        if (lowerErr.includes('unable to authenticate') || lowerErr.includes('passphrase')) {
+          actions.push('<button type="button" class="btn btn-secondary btn-sm btn-err-creds">輸入暫存金鑰密碼／密碼</button>');
+        }
+        errorHtml = `
+          <div class="server-error">
+            <div>${escapeHtml(srv.last_error)}</div>
+            ${actions.length ? `<div class="server-error-actions">${actions.join('')}</div>` : ''}
+          </div>`;
+      }
 
       card.innerHTML = `
         <div class="server-card-head">
@@ -55,7 +101,7 @@
             <div class="server-meta">${escapeHtml(targetDesc)} · ${fmtNum(srv.request_count)} reqs · last sync ${escapeHtml(fmtRelative(srv.last_sync_at))}</div>
           </div>
         </div>
-        ${srv.last_error ? `<div class="server-error">${escapeHtml(srv.last_error)}</div>` : ''}
+        ${errorHtml}
         <div class="source-list">${sourcesHtml}</div>
         <div class="server-actions">
           <button class="btn btn-primary btn-sm btn-sync">${escapeHtml(window.I18N.t('servers.syncNow'))}</button>
@@ -65,6 +111,24 @@
           <button class="btn btn-ghost btn-sm btn-edit">${escapeHtml(window.I18N.t('servers.edit'))}</button>
           <button class="btn btn-danger btn-sm btn-delete">${escapeHtml(window.I18N.t('servers.delete'))}</button>
         </div>`;
+
+      const errTrust = card.querySelector('.btn-err-trust');
+      if (errTrust) errTrust.addEventListener('click', () => runConnectionTest(srv, onChanged));
+      const errSudo = card.querySelector('.btn-err-sudo');
+      if (errSudo) {
+        errSudo.addEventListener('click', async () => {
+          try {
+            await request(`/api/servers/${encodeURIComponent(srv.id)}`, {
+              method: 'PUT',
+              body: Object.assign({}, srv, { use_sudo: true }),
+            });
+            toast(`${srv.name}: sudo -n enabled`, 'ok');
+            onChanged();
+          } catch (err) { toast(err.message, 'error'); }
+        });
+      }
+      const errCreds = card.querySelector('.btn-err-creds');
+      if (errCreds) errCreds.addEventListener('click', () => openCredentialsModal(srv));
 
       card.querySelector('.btn-sync').addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
@@ -103,9 +167,17 @@
       card.querySelector('.btn-edit').addEventListener('click', () => openServerModal(srv, onChanged));
 
       card.querySelector('.btn-delete').addEventListener('click', async () => {
-        if (!confirm(`Delete server "${srv.name}" and purge its stored request rows?`)) return;
+        const res = await confirmDialog({
+          title: `刪除伺服器 — ${srv.name}`,
+          message: `確定要移除「${srv.name}」及其所有日誌來源設定嗎？`,
+          checkboxLabel: `同時刪除已匯入的 ${fmtNum(srv.request_count)} 筆歷史請求紀錄`,
+          checkboxDefault: true,
+          confirmText: window.I18N.t('servers.delete'),
+          danger: true,
+        });
+        if (!res.ok) return;
         try {
-          await request(`/api/servers/${encodeURIComponent(srv.id)}?purge=1`, { method: 'DELETE' });
+          await request(`/api/servers/${encodeURIComponent(srv.id)}?purge=${res.checked ? '1' : '0'}`, { method: 'DELETE' });
           toast(`Deleted ${srv.name}`, 'ok');
           onChanged();
         } catch (err) {
@@ -123,9 +195,17 @@
       card.querySelectorAll('.btn-del-src').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const srcId = btn.getAttribute('data-src-id');
-          if (!confirm('Remove this log source?')) return;
+          const res = await confirmDialog({
+            title: '移除日誌來源',
+            message: '確定要移除此日誌來源嗎？',
+            checkboxLabel: '同時清除此來源已匯入的請求紀錄',
+            checkboxDefault: false,
+            confirmText: window.I18N.t('servers.delete'),
+            danger: true,
+          });
+          if (!res.ok) return;
           try {
-            await request(`/api/sources/${encodeURIComponent(srcId)}`, { method: 'DELETE' });
+            await request(`/api/sources/${encodeURIComponent(srcId)}?purge=${res.checked ? '1' : '0'}`, { method: 'DELETE' });
             toast('Source removed', 'ok');
             onChanged();
           } catch (err) {
@@ -153,17 +233,26 @@
         if (res.discovered_log_paths && res.discovered_log_paths.length > 0) {
           const listTitle = document.createElement('div');
           listTitle.className = 'small muted';
-          listTitle.textContent = 'Discovered web server log paths (click to add as a source):';
+          listTitle.textContent = '偵測到常見 Web 日誌路徑（點擊快速加入來源）：';
           body.appendChild(listTitle);
           res.discovered_log_paths.forEach((p) => {
             const btn = document.createElement('button');
             btn.className = 'btn btn-secondary btn-sm';
-            btn.textContent = `+ Add ${p}`;
+            const isDirHint = !p.endsWith('.log') && !p.endsWith('_log');
+            btn.textContent = `+ Add ${p}${isDirHint ? ' (recursive *access*.log*)' : ''}`;
             btn.addEventListener('click', async () => {
               try {
                 await request(`/api/servers/${encodeURIComponent(srv.id)}/sources`, {
                   method: 'POST',
-                  body: { name: p.split('/').pop() || 'access.log', path: p, format: { engine: 'auto' }, read_compressed: true, enabled: true },
+                  body: {
+                    name: p.split('/').pop() || 'access.log',
+                    path: p,
+                    glob_pattern: isDirHint ? '*access*.log*' : '',
+                    recursive: isDirHint,
+                    format: { engine: 'auto' },
+                    read_compressed: true,
+                    enabled: true,
+                  },
                 });
                 toast(`Added source ${p}`, 'ok');
                 btn.disabled = true;
@@ -188,7 +277,7 @@
         const body = document.createElement('div');
         body.className = 'form-stack';
         body.innerHTML = `
-          <p>First time connecting to <strong>${escapeHtml(uk.host)}</strong>. Verify the host key fingerprint before trusting:</p>
+          <p>首次連線至 <strong>${escapeHtml(uk.host)}</strong>，請核對伺服器主機指紋後再信任：</p>
           <div class="status-box mono">
             <div>Key Type: ${escapeHtml(uk.key_type)}</div>
             <div>Fingerprint: <strong>${escapeHtml(uk.fingerprint)}</strong></div>
@@ -231,7 +320,7 @@
     const body = document.createElement('div');
     body.className = 'form-stack';
     body.innerHTML = `
-      <p class="small muted">Credentials are stored <strong>only in RAM</strong> for the current session and never written to SQLite. Prefer SSH Agent or key files whenever possible.</p>
+      <p class="small muted">憑證僅暫存於本機記憶體（RAM）供此次工作階段使用，絕不寫入 SQLite。建議優先使用系統 SSH Agent 或金鑰檔。</p>
       <label class="field"><span>Key Passphrase (optional)</span><input type="password" id="m-passphrase" autocomplete="off"></label>
       <label class="field"><span>SSH Password (optional)</span><input type="password" id="m-password" autocomplete="off"></label>`;
     const foot = document.createElement('div');
@@ -266,8 +355,9 @@
     const srv = existing || {
       name: '', group_name: '', transport: 'ssh', ssh_alias: '', host: '', port: 22,
       username: '', identity_file: '', proxy_jump: '', host_key_policy: 'tofu',
-      read_mode: 'auto', use_sudo: false, enabled: true, poll_interval_sec: 0, live_tail: false,
+      pinned_fingerprint: '', read_mode: 'auto', use_sudo: false, enabled: true, poll_interval_sec: 0, live_tail: false,
     };
+    let pinnedFP = srv.pinned_fingerprint || '';
 
     const body = document.createElement('div');
     body.className = 'form-stack';
@@ -298,38 +388,55 @@
           <label class="field"><span>Username</span><input type="text" id="ms-user" value="${escapeHtml(srv.username)}" placeholder="ubuntu"></label>
           <label class="field"><span>Identity File (optional, else SSH Agent)</span><input type="text" id="ms-key" value="${escapeHtml(srv.identity_file)}" placeholder="~/.ssh/id_ed25519"></label>
         </div>
-        <div class="grid-2-tight">
-          <label class="field"><span>ProxyJump Bastion (optional)</span><input type="text" id="ms-jump" value="${escapeHtml(srv.proxy_jump)}" placeholder="user@bastion:22"></label>
-          <label class="field">
-            <span>Read Mode</span>
-            <select id="ms-read-mode">
-              <option value="auto">Auto (SFTP, fallback Exec)</option>
-              <option value="sftp">SFTP Only</option>
-              <option value="exec">SSH Exec (tail / stat / cat)</option>
-            </select>
-          </label>
-        </div>
-        <div class="grid-2-tight">
-          <label class="field">
-            <span>Host Key Verification</span>
-            <select id="ms-hk-policy">
-              <option value="tofu">TOFU (Inspect &amp; Pin Fingerprint)</option>
-              <option value="strict">Strict (~/.ssh/known_hosts only)</option>
-              <option value="insecure">Insecure (Lab / Dev only)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Poll Interval (sec, 0 = manual)</span>
-            <input type="number" id="ms-poll" value="${srv.poll_interval_sec || 0}" min="0" max="86400">
-          </label>
-        </div>
-        <label class="checkbox-field"><input type="checkbox" id="ms-sudo" ${srv.use_sudo ? 'checked' : ''}><span>Use <code>sudo -n</code> when reading root-owned logs (e.g. /var/log/nginx)</span></label>
+        <div id="ms-inline-test-out" class="hidden"></div>
       </div>
-      <div class="grid-2-tight">
-        <label class="checkbox-field"><input type="checkbox" id="ms-enabled" ${srv.enabled !== false ? 'checked' : ''}><span>Enabled</span></label>
-        <label class="checkbox-field"><input type="checkbox" id="ms-tail" ${srv.live_tail ? 'checked' : ''}><span>Auto-start Live Tail</span></label>
-      </div>
-      ${!existing ? `<label class="field"><span>Initial Log Path (optional)</span><input type="text" id="ms-init-path" placeholder="/var/log/nginx/access.log"></label>` : ''}`;
+      ${!existing ? `
+        <hr class="divider">
+        <label class="field">
+          <span>初始日誌路徑（支援多路徑，每行一個檔案或目錄）</span>
+          <textarea id="ms-init-paths" rows="2" placeholder="/var/log/nginx&#10;/var/log/caddy"></textarea>
+        </label>
+        <div class="grid-2-tight">
+          <label class="field"><span>目錄檔名過濾 Glob（目錄來源適用）</span><input type="text" id="ms-init-glob" value="*access*.log*" placeholder="*access*.log*,*.access.log*"></label>
+          <div class="form-stack checkbox-align">
+            <label class="checkbox-field"><input type="checkbox" id="ms-init-recursive" checked><span>遞迴掃描子目錄（多站點分目錄日誌）</span></label>
+          </div>
+        </div>` : ''}
+      <details class="adv-details" ${existing ? 'open' : ''}>
+        <summary class="adv-summary">進階 SSH 與同步選項（跳板機、sudo -n、主機金鑰、排程）</summary>
+        <div class="form-stack adv-body">
+          <div class="grid-2-tight">
+            <label class="field"><span>ProxyJump Bastion (optional)</span><input type="text" id="ms-jump" value="${escapeHtml(srv.proxy_jump)}" placeholder="user@bastion:22"></label>
+            <label class="field">
+              <span>Read Mode</span>
+              <select id="ms-read-mode">
+                <option value="auto">Auto (SFTP, fallback Exec)</option>
+                <option value="sftp">SFTP Only</option>
+                <option value="exec">SSH Exec (tail / stat / cat)</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2-tight">
+            <label class="field">
+              <span>Host Key Verification</span>
+              <select id="ms-hk-policy">
+                <option value="tofu">TOFU (Inspect &amp; Pin Fingerprint)</option>
+                <option value="strict">Strict (~/.ssh/known_hosts only)</option>
+                <option value="insecure">Insecure (Lab / Dev only)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Poll Interval (sec, 0 = manual)</span>
+              <input type="number" id="ms-poll" value="${srv.poll_interval_sec || 0}" min="0" max="86400">
+            </label>
+          </div>
+          <label class="checkbox-field"><input type="checkbox" id="ms-sudo" ${srv.use_sudo ? 'checked' : ''}><span>Use <code>sudo -n</code> when reading root-owned logs (e.g. /var/log/nginx)</span></label>
+          <div class="grid-2-tight">
+            <label class="checkbox-field"><input type="checkbox" id="ms-enabled" ${srv.enabled !== false ? 'checked' : ''}><span>Enabled</span></label>
+            <label class="checkbox-field"><input type="checkbox" id="ms-tail" ${srv.live_tail ? 'checked' : ''}><span>Auto-start Live Tail</span></label>
+          </div>
+        </div>
+      </details>`;
 
     body.querySelector('#ms-transport').value = srv.transport || 'ssh';
     body.querySelector('#ms-read-mode').value = srv.read_mode || 'auto';
@@ -342,17 +449,7 @@
     body.querySelector('#ms-transport').addEventListener('change', toggleTransport);
     toggleTransport();
 
-    const foot = document.createElement('div');
-    foot.className = 'form-actions';
-    const bCancel = document.createElement('button');
-    bCancel.className = 'btn btn-ghost btn-sm';
-    bCancel.textContent = 'Cancel';
-    bCancel.addEventListener('click', closeModal);
-
-    const bSave = document.createElement('button');
-    bSave.className = 'btn btn-primary btn-sm';
-    bSave.textContent = existing ? 'Save Changes' : 'Create Server';
-    bSave.addEventListener('click', async () => {
+    function buildPayload() {
       const payload = {
         name: body.querySelector('#ms-name').value.trim(),
         group_name: body.querySelector('#ms-group').value.trim(),
@@ -365,24 +462,96 @@
         proxy_jump: body.querySelector('#ms-jump').value.trim(),
         read_mode: body.querySelector('#ms-read-mode').value,
         host_key_policy: body.querySelector('#ms-hk-policy').value,
-        pinned_fingerprint: srv.pinned_fingerprint || '',
+        pinned_fingerprint: pinnedFP,
         poll_interval_sec: Number(body.querySelector('#ms-poll').value) || 0,
         use_sudo: body.querySelector('#ms-sudo').checked,
         enabled: body.querySelector('#ms-enabled').checked,
         live_tail: body.querySelector('#ms-tail').checked,
       };
       if (!existing) {
-        const initPath = body.querySelector('#ms-init-path').value.trim();
-        if (initPath) {
-          payload.sources = [{
-            name: initPath.split(/[\\/]/).pop() || 'access.log',
-            path: initPath,
-            format: { engine: 'auto' },
-            read_compressed: true,
-            enabled: true,
-          }];
+        const paths = parseMultiPaths(body.querySelector('#ms-init-paths').value);
+        const glob = body.querySelector('#ms-init-glob').value.trim();
+        const recursive = body.querySelector('#ms-init-recursive').checked;
+        if (paths.length > 0) {
+          payload.sources = buildSourcesFromPaths(paths, glob, recursive, true);
         }
       }
+      return payload;
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'form-actions';
+
+    const bTest = document.createElement('button');
+    bTest.type = 'button';
+    bTest.className = 'btn btn-secondary btn-sm';
+    bTest.textContent = window.I18N.t('servers.test');
+    bTest.addEventListener('click', async () => {
+      const out = body.querySelector('#ms-inline-test-out');
+      out.classList.remove('hidden');
+      out.innerHTML = '<div class="status-box muted">Testing SSH connection...</div>';
+      bTest.disabled = true;
+      try {
+        const res = await request('/api/ssh/test', { method: 'POST', body: { server: buildPayload() } });
+        if (res.ok) {
+          out.innerHTML = `<div class="status-box"><strong>✓ Connected (${escapeHtml(res.mode)}) in ${res.latency_ms}ms</strong><span class="mono">${escapeHtml(res.resolved_user)}@${escapeHtml(res.resolved_host)}:${res.resolved_port}</span></div>`;
+          if (!existing && res.discovered_log_paths && res.discovered_log_paths.length > 0) {
+            const box = out.querySelector('.status-box');
+            const hint = document.createElement('div');
+            hint.className = 'small muted';
+            hint.textContent = '偵測到日誌路徑（點擊加入下方清單）：';
+            const pills = document.createElement('div');
+            pills.className = 'form-actions';
+            res.discovered_log_paths.forEach((p) => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'pill-action';
+              btn.textContent = `+ ${p}`;
+              btn.addEventListener('click', () => {
+                const ta = body.querySelector('#ms-init-paths');
+                const cur = parseMultiPaths(ta.value);
+                if (!cur.includes(p)) {
+                  cur.push(p);
+                  ta.value = cur.join('\n');
+                }
+                btn.disabled = true;
+              });
+              pills.appendChild(btn);
+            });
+            box.append(hint, pills);
+          }
+        } else if (res.unknown_host_key) {
+          const uk = res.unknown_host_key;
+          out.innerHTML = `
+            <div class="status-box">
+              <strong>首次連線主機指紋（TOFU）：</strong>
+              <span class="mono">${escapeHtml(uk.key_type)} · ${escapeHtml(uk.fingerprint)}</span>
+              <div><button type="button" class="btn btn-primary btn-sm" id="btn-inline-pin">信任此指紋並重測</button></div>
+            </div>`;
+          out.querySelector('#btn-inline-pin').addEventListener('click', () => {
+            pinnedFP = uk.fingerprint;
+            bTest.click();
+          });
+        } else {
+          out.innerHTML = `<div class="server-error">${escapeHtml(res.error)}</div>`;
+        }
+      } catch (err) {
+        out.innerHTML = `<div class="server-error">${escapeHtml(err.message)}</div>`;
+      } finally {
+        bTest.disabled = false;
+      }
+    });
+
+    const bCancel = document.createElement('button');
+    bCancel.className = 'btn btn-ghost btn-sm';
+    bCancel.textContent = window.I18N.t('action.cancel');
+    bCancel.addEventListener('click', closeModal);
+
+    const bSave = document.createElement('button');
+    bSave.className = 'btn btn-primary btn-sm';
+    bSave.textContent = existing ? 'Save Changes' : 'Create Server';
+    bSave.addEventListener('click', async () => {
+      const payload = buildPayload();
       try {
         if (existing) {
           await request(`/api/servers/${encodeURIComponent(existing.id)}`, { method: 'PUT', body: payload });
@@ -398,13 +567,13 @@
       }
     });
 
-    foot.append(bCancel, bSave);
+    foot.append(bTest, bCancel, bSave);
     openModal({ title: existing ? `Edit Server — ${existing.name}` : 'Add Server', bodyEl: body, footerEl: foot });
   }
 
   function openSourceModal(srv, existing, onSaved) {
     const src = existing || {
-      name: '', path: '/var/log/nginx/access.log', glob_pattern: '',
+      name: '', path: '/var/log/nginx', glob_pattern: '*access*.log*', recursive: true,
       format: { engine: 'auto', preset: '', pattern: '' },
       read_compressed: true, enabled: true,
     };
@@ -412,7 +581,7 @@
     const body = document.createElement('div');
     body.className = 'form-stack';
     body.innerHTML = `
-      <label class="field"><span>Source Name</span><input type="text" id="src-name" value="${escapeHtml(src.name)}" placeholder="nginx-access"></label>
+      <label class="field"><span>Source Name</span><input type="text" id="src-name" value="${escapeHtml(src.name)}" placeholder="nginx-sites"></label>
       <div class="field">
         <span>Log File or Directory Path *</span>
         <div class="input-row">
@@ -420,7 +589,12 @@
           <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-remote">Browse...</button>
         </div>
       </div>
-      <label class="field"><span>Glob Pattern (when path is a directory, e.g. access*.log*)</span><input type="text" id="src-glob" value="${escapeHtml(src.glob_pattern)}" placeholder="access*.log*"></label>
+      <div class="grid-2-tight">
+        <label class="field"><span>Glob Pattern (comma-separated, e.g. *access*.log*,*.access.log*)</span><input type="text" id="src-glob" value="${escapeHtml(src.glob_pattern)}" placeholder="*access*.log*"></label>
+        <div class="form-stack checkbox-align">
+          <label class="checkbox-field"><input type="checkbox" id="src-recursive" ${src.recursive ? 'checked' : ''}><span>遞迴掃描子目錄 (Recursive)</span></label>
+        </div>
+      </div>
       <div class="grid-2-tight">
         <label class="field">
           <span>Parser Engine</span>
@@ -447,7 +621,7 @@
       </div>
       <label class="field"><span>Custom Pattern (Nginx $var or Apache %format)</span><input type="text" id="src-pattern" value="${escapeHtml(src.format.pattern || '')}"></label>
       <div class="grid-2-tight">
-        <label class="checkbox-field"><input type="checkbox" id="src-comp" ${src.read_compressed ? 'checked' : ''}><span>Import rotated archives (.gz / .bz2 / .xz)</span></label>
+        <label class="checkbox-field"><input type="checkbox" id="src-comp" ${src.read_compressed ? 'checked' : ''}><span>匯入壓縮輪轉檔 (.gz / .bz2 / .xz)</span></label>
         <label class="checkbox-field"><input type="checkbox" id="src-enabled" ${src.enabled !== false ? 'checked' : ''}><span>Enabled</span></label>
       </div>
       <div id="remote-browser-host" class="hidden"></div>`;
@@ -480,6 +654,7 @@
         pickDir.addEventListener('click', () => {
           body.querySelector('#src-path').value = res.path;
           if (!body.querySelector('#src-glob').value) body.querySelector('#src-glob').value = '*access*.log*';
+          body.querySelector('#src-recursive').checked = true;
           browserHost.classList.add('hidden');
         });
         head.appendChild(pickDir);
@@ -496,6 +671,7 @@
               browseDir(ent.path);
             } else {
               body.querySelector('#src-path').value = ent.path;
+              body.querySelector('#src-recursive').checked = false;
               if (!body.querySelector('#src-name').value) body.querySelector('#src-name').value = ent.name;
               browserHost.classList.add('hidden');
             }
@@ -517,7 +693,7 @@
     foot.className = 'form-actions';
     const bCancel = document.createElement('button');
     bCancel.className = 'btn btn-ghost btn-sm';
-    bCancel.textContent = 'Cancel';
+    bCancel.textContent = window.I18N.t('action.cancel');
     bCancel.addEventListener('click', closeModal);
 
     const bSave = document.createElement('button');
@@ -528,6 +704,7 @@
         name: body.querySelector('#src-name').value.trim(),
         path: body.querySelector('#src-path').value.trim(),
         glob_pattern: body.querySelector('#src-glob').value.trim(),
+        recursive: body.querySelector('#src-recursive').checked,
         format: {
           engine: body.querySelector('#src-engine').value,
           preset: body.querySelector('#src-preset').value,
@@ -566,10 +743,27 @@
       if (hosts.length === 0) {
         body.innerHTML += '<p class="muted">No concrete Host aliases found in your SSH config file.</p>';
       } else {
-        const defaultPath = document.createElement('label');
-        defaultPath.className = 'field';
-        defaultPath.innerHTML = '<span>Default Log Path for Imported Hosts</span><input type="text" id="imp-log-path" value="/var/log/nginx/access.log">';
-        body.appendChild(defaultPath);
+        const cfgBlock = document.createElement('div');
+        cfgBlock.className = 'form-stack';
+        cfgBlock.innerHTML = `
+          <label class="field">
+            <span>預設日誌路徑（支援多路徑，每行一個檔案或目錄，例如按站點分檔的目錄）</span>
+            <textarea id="imp-log-paths" rows="2">/var/log/nginx</textarea>
+          </label>
+          <div class="grid-2-tight">
+            <label class="field">
+              <span>目錄檔名過濾 Glob（多模式以逗號分隔）</span>
+              <input type="text" id="imp-glob" value="*access*.log*" placeholder="*access*.log*,*.access.log*">
+            </label>
+            <div class="form-stack checkbox-align">
+              <label class="checkbox-field"><input type="checkbox" id="imp-recursive" checked><span>遞迴掃描子目錄 (Recursive)</span></label>
+            </div>
+          </div>
+          <div class="grid-2-tight">
+            <label class="checkbox-field"><input type="checkbox" id="imp-compressed" checked><span>同時匯入壓縮輪轉檔 (.gz / .bz2 / .xz)</span></label>
+            <label class="checkbox-field"><input type="checkbox" id="imp-sudo"><span>啟用 <code>sudo -n</code>（適用 root:adm 權限目錄）</span></label>
+          </div>`;
+        body.appendChild(cfgBlock);
 
         const list = document.createElement('div');
         list.className = 'browser-list';
@@ -591,7 +785,7 @@
       foot.className = 'form-actions';
       const bCancel = document.createElement('button');
       bCancel.className = 'btn btn-ghost btn-sm';
-      bCancel.textContent = 'Cancel';
+      bCancel.textContent = window.I18N.t('action.cancel');
       bCancel.addEventListener('click', closeModal);
       foot.appendChild(bCancel);
 
@@ -605,7 +799,11 @@
             toast('Select at least one host', 'error');
             return;
           }
-          const logPath = body.querySelector('#imp-log-path').value.trim();
+          const logPaths = parseMultiPaths(body.querySelector('#imp-log-paths').value);
+          const glob = body.querySelector('#imp-glob').value.trim();
+          const recursive = body.querySelector('#imp-recursive').checked;
+          const readCompressed = body.querySelector('#imp-compressed').checked;
+          const useSudo = body.querySelector('#imp-sudo').checked;
           let okCount = 0;
           for (const h of selected) {
             try {
@@ -620,10 +818,11 @@
                 proxy_jump: h.proxy_jump || '',
                 host_key_policy: 'tofu',
                 read_mode: 'auto',
+                use_sudo: useSudo,
                 enabled: true,
               };
-              if (logPath) {
-                payload.sources = [{ name: logPath.split('/').pop() || 'access.log', path: logPath, format: { engine: 'auto' }, read_compressed: true, enabled: true }];
+              if (logPaths.length > 0) {
+                payload.sources = buildSourcesFromPaths(logPaths, glob, recursive, readCompressed);
               }
               await request('/api/servers', { method: 'POST', body: payload });
               okCount++;

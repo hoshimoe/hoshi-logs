@@ -36,6 +36,12 @@ type LogFS interface {
 	Close() error
 }
 
+// FastRecursiveWalker is optionally implemented by LogFS backends (ExecFS / LocalFS)
+// that can walk an entire directory tree in a single remote/local pass.
+type FastRecursiveWalker interface {
+	WalkFiles(dirPath string, maxDepth int) ([]FileMeta, error)
+}
+
 // --- SFTP Implementation ---
 
 type SFTPFS struct {
@@ -233,6 +239,45 @@ func (f *ExecFS) ListDir(dirPath string) ([]FileMeta, error) {
 			MTimeUnix: mtime,
 			Inode:     inode,
 			IsDir:     strings.Contains(kind, "directory"),
+		})
+	}
+	return entries, nil
+}
+
+// WalkFiles scans a remote directory tree recursively in one SSH exec call (zero server install).
+func (f *ExecFS) WalkFiles(dirPath string, maxDepth int) ([]FileMeta, error) {
+	if maxDepth <= 0 {
+		maxDepth = 8
+	}
+	q := shellQuote(dirPath)
+	p := f.sudoPrefix()
+	cmd := fmt.Sprintf(`%sfind %s -maxdepth %d -type f -exec sh -c 'for e in "$@"; do stat -c "%%F|%%s|%%Y|%%i|%%n" -- "$e" 2>/dev/null || stat -f "%%HT|%%z|%%m|%%i|%%N" -- "$e" 2>/dev/null; done' _ {} +`, p, q, maxDepth)
+	out, err := f.runCommand(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("remote walk %s: %w", dirPath, err)
+	}
+	var entries []FileMeta
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 5)
+		if len(parts) < 5 {
+			continue
+		}
+		size, _ := strconv.ParseInt(parts[1], 10, 64)
+		mtime, _ := strconv.ParseInt(parts[2], 10, 64)
+		inode, _ := strconv.ParseUint(parts[3], 10, 64)
+		fullPath := path.Clean(parts[4])
+		entries = append(entries, FileMeta{
+			Name:      path.Base(fullPath),
+			Path:      fullPath,
+			Size:      size,
+			MTimeUnix: mtime,
+			Inode:     inode,
+			IsDir:     false,
 		})
 	}
 	return entries, nil
