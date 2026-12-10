@@ -805,17 +805,18 @@ html, body {
 .server-error-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .source-list { display: flex; flex-direction: column; gap: 6px; }
 .source-item {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 8px 11px; border-radius: 9px; background: var(--field); border: 1px solid var(--line); font-size: 12px;
 }
-.source-path { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-path { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.source-item > div:last-child { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .server-actions { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
 
 /* ----- Buttons, Badges & Inputs ----- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid transparent; border-radius: 999px; padding: 7px 16px;
-  font-size: 13px; font-weight: 500; cursor: pointer; font-family: inherit;
+  font-size: 13px; font-weight: 500; cursor: pointer; font-family: inherit; white-space: nowrap;
   transition: all 0.16s var(--ease);
 }
 .btn:disabled { opacity: 0.48; cursor: not-allowed; }
