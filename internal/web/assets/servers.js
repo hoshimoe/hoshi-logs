@@ -369,15 +369,32 @@
             <span class="mono">${escapeHtml(res.resolved_user || '')}@${escapeHtml(res.resolved_host || 'local')}:${res.resolved_port || ''}</span>
           </div>`;
         if (res.discovered_log_paths && res.discovered_log_paths.length > 0) {
+          const cleanPath = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+          const findCoveringSource = (candidate) => {
+            const c = cleanPath(candidate);
+            return (srv.sources || []).find((src) => {
+              const sp = cleanPath(src.path);
+              return sp && (sp === c || c.startsWith(sp + '/'));
+            });
+          };
+
           const listTitle = document.createElement('div');
           listTitle.className = 'small muted';
-          listTitle.textContent = '偵測到常見 Web 日誌路徑（點擊快速加入來源）：';
+          listTitle.textContent = '偵測到常見 Web 日誌路徑：';
           body.appendChild(listTitle);
           res.discovered_log_paths.forEach((p) => {
+            const covered = findCoveringSource(p);
             const btn = document.createElement('button');
+            btn.type = 'button';
             btn.className = 'btn btn-secondary btn-sm';
             const isDirHint = !p.endsWith('.log') && !p.endsWith('_log');
-            btn.textContent = `+ Add ${p}${isDirHint ? ' (recursive *access*.log*)' : ''}`;
+            if (covered) {
+              btn.disabled = true;
+              btn.textContent = `✓ ${p}（已由來源「${covered.name}」涵蓋）`;
+              body.appendChild(btn);
+              return;
+            }
+            btn.textContent = `+ 加入 ${p}${isDirHint ? ' (recursive *access*.log*)' : ''}`;
             btn.addEventListener('click', async () => {
               try {
                 await request(`/api/servers/${encodeURIComponent(srv.id)}/sources`, {
@@ -394,6 +411,7 @@
                 });
                 toast(`Added source ${p}`, 'ok');
                 btn.disabled = true;
+                btn.textContent = `✓ ${p}（已加入）`;
                 onChanged();
               } catch (err) {
                 toast(err.message, 'error');

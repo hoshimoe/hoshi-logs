@@ -168,6 +168,11 @@ func (m *Manager) emit(ev Event) {
 	}
 }
 
+// EmitMMDBUpdated notifies SSE subscribers when managed GeoIP MMDB files finish updating.
+func (m *Manager) EmitMMDBUpdated() {
+	m.emit(Event{Type: "mmdb_updated", Status: "ok"})
+}
+
 // DialOptions builds sshconn.DialOptions from stored AppSettings + ephemeral credentials.
 func (m *Manager) DialOptions(serverID string, override *sshconn.Credentials) sshconn.DialOptions {
 	settings, _ := m.store.GetSettings()
@@ -399,12 +404,12 @@ func (m *Manager) syncServerInternal(ctx context.Context, serverID, trigger stri
 	} else {
 		sshConn, err = sshconn.Dial(ctx, srv, m.DialOptions(srv.ID, nil))
 		if err != nil {
-			return m.finishSyncError(srv, run, err, releaseSlot)
+			return m.finishSyncError(ctx, srv, run, err, releaseSlot)
 		}
 		defer sshConn.Close()
 		logFS, err = sshConn.OpenLogFS(srv.ReadMode, srv.UseSudo)
 		if err != nil {
-			return m.finishSyncError(srv, run, err, releaseSlot)
+			return m.finishSyncError(ctx, srv, run, err, releaseSlot)
 		}
 		defer logFS.Close()
 	}
@@ -430,6 +435,25 @@ func (m *Manager) syncServerInternal(ctx context.Context, serverID, trigger stri
 	}
 
 	run.FinishedAt = time.Now().UTC().Unix()
+	// Graceful cancellation (e.g. user clicked Stop Tail) must not paint the server red with an error.
+	if firstErr != nil && (errors.Is(firstErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)) {
+		status := "idle"
+		if srv.LastSyncAt > 0 {
+			status = "ok"
+		}
+		_ = m.store.UpdateServerStatus(srv.ID, status, "", 0)
+		finActive, finDone, finTotal := releaseSlot()
+		m.emit(Event{
+			Type:       "sync_finished",
+			ServerID:   srv.ID,
+			ServerName: srv.Name,
+			Status:     status,
+			SyncActive: finActive,
+			SyncDone:   finDone,
+			SyncTotal:  finTotal,
+		})
+		return run
+	}
 	if firstErr != nil {
 		run.Status = "error"
 		run.Error = firstErr.Error()
@@ -462,7 +486,25 @@ func (m *Manager) syncServerInternal(ctx context.Context, serverID, trigger stri
 	return run
 }
 
-func (m *Manager) finishSyncError(srv storage.Server, run storage.SyncRun, err error, releaseSlot func() (int, int, int)) storage.SyncRun {
+func (m *Manager) finishSyncError(ctx context.Context, srv storage.Server, run storage.SyncRun, err error, releaseSlot func() (int, int, int)) storage.SyncRun {
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		status := "idle"
+		if srv.LastSyncAt > 0 {
+			status = "ok"
+		}
+		_ = m.store.UpdateServerStatus(srv.ID, status, "", 0)
+		finActive, finDone, finTotal := releaseSlot()
+		m.emit(Event{
+			Type:       "sync_finished",
+			ServerID:   srv.ID,
+			ServerName: srv.Name,
+			Status:     status,
+			SyncActive: finActive,
+			SyncDone:   finDone,
+			SyncTotal:  finTotal,
+		})
+		return run
+	}
 	run.Status = "error"
 	run.Error = err.Error()
 	run.FinishedAt = time.Now().UTC().Unix()
@@ -885,7 +927,7 @@ func (m *Manager) StartTail(serverID string) error {
 	return nil
 }
 
-// StopTail cancels live streaming for serverID.
+// StopTail cancels live streaming for serverID without recording a false error.
 func (m *Manager) StopTail(serverID string) {
 	m.tailMu.Lock()
 	cancel, ok := m.tails[serverID]
@@ -895,8 +937,12 @@ func (m *Manager) StopTail(serverID string) {
 	m.tailMu.Unlock()
 	if ok {
 		cancel()
-		_ = m.store.UpdateServerStatus(serverID, "idle", "", 0)
-		m.emit(Event{Type: "tail_stopped", ServerID: serverID, Status: "idle"})
+		status := "idle"
+		if srv, err := m.store.GetServer(serverID); err == nil && srv.LastSyncAt > 0 {
+			status = "ok"
+		}
+		_ = m.store.UpdateServerStatus(serverID, status, "", 0)
+		m.emit(Event{Type: "tail_stopped", ServerID: serverID, Status: status})
 	}
 }
 
@@ -919,28 +965,31 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 		m.tailMu.Lock()
 		delete(m.tails, srv.ID)
 		m.tailMu.Unlock()
-		if ctx.Err() == nil {
-			_ = m.store.UpdateServerStatus(srv.ID, "idle", "", 0)
+		status := "idle"
+		if cur, err := m.store.GetServer(srv.ID); err == nil && cur.LastSyncAt > 0 {
+			status = "ok"
 		}
-		m.emit(Event{Type: "tail_stopped", ServerID: srv.ID, ServerName: srv.Name, Status: "idle"})
+		_ = m.store.UpdateServerStatus(srv.ID, status, "", 0)
+		m.emit(Event{Type: "tail_stopped", ServerID: srv.ID, ServerName: srv.Name, Status: status})
 	}()
 
-	// Local or SFTP-only servers use fast 2-second incremental polling for live tail.
-	if srv.Transport == storage.TransportLocal || srv.ReadMode == storage.ReadModeSFTP {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			m.SyncServer(ctx, srv.ID, "tail")
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+	// Local servers: catch up once, then watch active files gently without spawning sync_runs rows.
+	if srv.Transport == storage.TransportLocal {
+		m.SyncServer(ctx, srv.ID, "tail")
+		if ctx.Err() != nil {
+			return
 		}
+		_ = m.store.UpdateServerStatus(srv.ID, "tailing", "", 0)
+		m.runPersistentFSTail(ctx, srv, sshconn.NewLocalFS(), nil, 1500*time.Millisecond)
+		return
 	}
 
-	// SSH servers: first do an incremental sync to catch up cleanly, then open live tail -F streams
-	// for plain file sources with automatic reconnect backoff.
+	// SSH servers (ALL read modes including sftp/auto/exec):
+	// 1. Do one initial catch-up sync so history & cursors are current.
+	// 2. Open ONE persistent SSH connection and stream all active log files in real time
+	//    via `tail -F -n 0` (zero polling, automatic logrotate tracking, SSH keepalives).
+	// 3. Only if remote SSH exec is explicitly disabled (SFTP-only chroot), fall back to
+	//    watching file appends on that SAME persistent SFTP connection without re-dialing.
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -950,8 +999,17 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 		if ctx.Err() != nil {
 			return
 		}
+
+		// Reload server sources in case user edited sources while tailing.
+		if latest, err := m.store.GetServer(srv.ID); err == nil {
+			srv = latest
+		}
+
 		conn, err := sshconn.Dial(ctx, srv, m.DialOptions(srv.ID, nil))
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			_ = m.store.UpdateServerStatus(srv.ID, "error", "live tail reconnect: "+err.Error(), 0)
 			select {
 			case <-ctx.Done():
@@ -966,7 +1024,21 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 		backoff = 2 * time.Second
 		_ = m.store.UpdateServerStatus(srv.ID, "tailing", "", 0)
 
+		logFS, fsErr := conn.OpenLogFS(srv.ReadMode, srv.UseSudo)
+		if fsErr != nil {
+			_ = conn.Close()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+				continue
+			}
+		}
+
 		var wg sync.WaitGroup
+		var execDeniedMu sync.Mutex
+		execDenied := false
+
 		for _, src := range srv.Sources {
 			if !src.Enabled || compressedExt(src.Path) != "" {
 				continue
@@ -975,50 +1047,30 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 			if err != nil {
 				continue
 			}
-			// Determine file start offset from saved cursor
-			var startOff int64
-			if cur, ok, err := m.store.GetCursor(srv.ID, src.ID, src.Path); err == nil && ok {
-				startOff = cur.Offset
+			activeFiles := m.discoverActiveTailFiles(ctx, srv, src, logFS, conn)
+			if len(activeFiles) == 0 {
+				continue
 			}
+
 			wg.Add(1)
-			go func(s storage.LogSource, pr parser.Parser, off int64) {
+			go func(s storage.LogSource, pr parser.Parser, files []string) {
 				defer wg.Done()
-				excludeRules := parseExcludePaths(s.ExcludePaths)
-				_ = sshconn.TailStream(ctx, conn.Client, srv.UseSudo, s.Path, off, func(line string, lineOffset int64) error {
-					entry, perr := pr.Parse(line)
-					if perr != nil || matchesExcludePaths(excludeRules, entry.Path) {
-						return nil
-					}
-					ins, ierr := m.store.InsertBatch(srv.ID, s.ID, []storage.IngestRecord{{
-						Entry:      entry,
-						RemotePath: s.Path,
-						LineOffset: lineOffset,
-						RawLine:    line,
-					}})
-					if ierr == nil && ins > 0 {
-						_ = m.store.UpsertCursor(storage.FileCursor{
-							ServerID:   srv.ID,
-							SourceID:   s.ID,
-							RemotePath: s.Path,
-							Offset:     lineOffset + int64(len(line)) + 1,
-							Size:       lineOffset + int64(len(line)) + 1,
-						})
-						if m.geo != nil {
-							m.geo.Trigger()
-						}
-						m.emit(Event{
-							Type:         "tail_batch",
-							ServerID:     srv.ID,
-							ServerName:   srv.Name,
-							SourceID:     s.ID,
-							RowsInserted: ins,
-						})
-					}
-					return nil
-				})
-			}(src, p, startOff)
+				streamErr := m.tailSourceOverSSH(ctx, srv, s, pr, conn, files)
+				if streamErr != nil && ctx.Err() == nil && isSSHExecDisabledErr(streamErr) {
+					execDeniedMu.Lock()
+					execDenied = true
+					execDeniedMu.Unlock()
+				}
+			}(src, p, activeFiles)
 		}
 		wg.Wait()
+
+		// SFTP-only chroot fallback: stay on the SAME persistent SSH/SFTP session (no 2s reconnects).
+		if execDenied && ctx.Err() == nil && logFS.Mode() == "sftp" {
+			m.runPersistentFSTail(ctx, srv, logFS, conn, 3*time.Second)
+		}
+
+		_ = logFS.Close()
 		_ = conn.Close()
 
 		select {
@@ -1027,6 +1079,240 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 		case <-time.After(backoff):
 		}
 	}
+}
+
+func (m *Manager) discoverActiveTailFiles(
+	ctx context.Context,
+	srv storage.Server,
+	src storage.LogSource,
+	fs sshconn.LogFS,
+	sshConn *sshconn.Connection,
+) []string {
+	activeFS := fs
+	meta, err := activeFS.Stat(src.Path)
+	if err != nil && sshConn != nil && srv.ReadMode == storage.ReadModeAuto && activeFS.Mode() == "sftp" && sshconn.IsPermissionError(err) {
+		execFS := sshconn.NewExecFS(sshConn.Client, srv.UseSudo)
+		if m2, err2 := execFS.Stat(src.Path); err2 == nil {
+			activeFS = execFS
+			meta = m2
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil
+	}
+	if !meta.IsDir {
+		if compressedExt(meta.Path) == "" {
+			return []string{meta.Path}
+		}
+		return nil
+	}
+	discovered, err := discoverDirFiles(ctx, activeFS, src.Path, src.Recursive, 8)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, e := range discovered {
+		if e.IsDir || compressedExt(e.Path) != "" || isRotatedPath(e.Path) {
+			continue
+		}
+		if src.GlobPattern != "" {
+			ok, matchErr := matchBasename(src.GlobPattern, e.Name)
+			if matchErr != nil || !ok {
+				continue
+			}
+		}
+		if !seen[e.Path] {
+			seen[e.Path] = true
+			out = append(out, e.Path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *Manager) tailSourceOverSSH(
+	ctx context.Context,
+	srv storage.Server,
+	src storage.LogSource,
+	pr parser.Parser,
+	conn *sshconn.Connection,
+	files []string,
+) error {
+	excludeRules := parseExcludePaths(src.ExcludePaths)
+
+	offsets := make(map[string]int64, len(files))
+	for _, fp := range files {
+		if cur, ok, err := m.store.GetCursor(srv.ID, src.ID, fp); err == nil && ok {
+			offsets[fp] = cur.Offset
+		}
+	}
+
+	var mu sync.Mutex
+	var pending []storage.IngestRecord
+	touched := map[string]int64{}
+
+	flush := func() {
+		mu.Lock()
+		if len(pending) == 0 {
+			mu.Unlock()
+			return
+		}
+		batch := pending
+		pending = nil
+		curSnap := make(map[string]int64, len(touched))
+		for k, v := range touched {
+			curSnap[k] = v
+		}
+		touched = map[string]int64{}
+		mu.Unlock()
+
+		ins, ierr := m.store.InsertBatch(srv.ID, src.ID, batch)
+		if ierr != nil {
+			return
+		}
+		for fp, newOff := range curSnap {
+			cur, ok, _ := m.store.GetCursor(srv.ID, src.ID, fp)
+			if ok {
+				cur.Offset = newOff
+				if newOff > cur.Size {
+					cur.Size = newOff
+				}
+				_ = m.store.UpsertCursor(cur)
+			} else {
+				_ = m.store.UpsertCursor(storage.FileCursor{
+					ServerID:   srv.ID,
+					SourceID:   src.ID,
+					RemotePath: fp,
+					Offset:     newOff,
+					Size:       newOff,
+				})
+			}
+		}
+		if ins > 0 {
+			if m.geo != nil {
+				m.geo.Trigger()
+			}
+			m.emit(Event{
+				Type:         "tail_batch",
+				ServerID:     srv.ID,
+				ServerName:   srv.Name,
+				SourceID:     src.ID,
+				RowsInserted: ins,
+			})
+		}
+	}
+
+	flushStop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				flush()
+			case <-flushStop:
+				flush()
+				return
+			case <-ctx.Done():
+				flush()
+				return
+			}
+		}
+	}()
+	defer close(flushStop)
+
+	err := sshconn.TailMultiStream(ctx, conn.Client, srv.UseSudo, files, func(filePath, line string) error {
+		mu.Lock()
+		lineOff := offsets[filePath]
+		offsets[filePath] = lineOff + int64(len(line)) + 1
+		touched[filePath] = offsets[filePath]
+		mu.Unlock()
+
+		entry, perr := pr.Parse(line)
+		if perr != nil || matchesExcludePaths(excludeRules, entry.Path) {
+			return nil
+		}
+
+		mu.Lock()
+		pending = append(pending, storage.IngestRecord{
+			Entry:      entry,
+			RemotePath: filePath,
+			LineOffset: lineOff,
+			RawLine:    line,
+		})
+		shouldFlush := len(pending) >= 50
+		mu.Unlock()
+
+		if shouldFlush {
+			flush()
+		}
+		return nil
+	})
+	flush()
+	return err
+}
+
+// runPersistentFSTail watches active files incrementally on an already-open LocalFS or SFTPFS
+// without opening new SSH connections or spamming sync_runs history.
+func (m *Manager) runPersistentFSTail(ctx context.Context, srv storage.Server, fs sshconn.LogFS, sshConn *sshconn.Connection, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			totalIns := 0
+			for _, src := range srv.Sources {
+				if !src.Enabled || compressedExt(src.Path) != "" {
+					continue
+				}
+				p, err := parser.New(src.Format)
+				if err != nil {
+					continue
+				}
+				files := m.discoverActiveTailFiles(ctx, srv, src, fs, sshConn)
+				for _, fp := range files {
+					if ctx.Err() != nil {
+						return
+					}
+					meta, err := fs.Stat(fp)
+					if err != nil {
+						continue
+					}
+					_, _, _, ins, err := m.syncFile(ctx, srv, src, meta, fs, sshConn, p)
+					if err != nil && sshConn != nil {
+						return // trigger outer SSH reconnect
+					}
+					totalIns += ins
+				}
+			}
+			if totalIns > 0 {
+				if m.geo != nil {
+					m.geo.Trigger()
+				}
+				m.emit(Event{
+					Type:         "tail_batch",
+					ServerID:     srv.ID,
+					ServerName:   srv.Name,
+					RowsInserted: totalIns,
+				})
+			}
+		}
+	}
+}
+
+func isSSHExecDisabledErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "administratively prohibited") ||
+		strings.Contains(msg, "exec") && strings.Contains(msg, "denied") ||
+		strings.Contains(msg, "sftp only") ||
+		strings.Contains(msg, "shell access is not enabled")
 }
 
 // RunScheduler runs background periodic polling (for servers with PollIntervalSec > 0)

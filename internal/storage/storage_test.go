@@ -170,7 +170,7 @@ func TestRotationDedupArchiveMatchingAndStaleReset(t *testing.T) {
 		RemotePath: "/var/log/nginx/access.log",
 		LineOffset: 256,
 		RawLine:    `203.0.113.10 - - [10/Dec/2026:12:00:00 +0000] "GET / HTTP/1.1" 200 100 "-" "Mozilla/5.0"`,
-		Entry:      &parser.LogEntry{IP: "203.0.113.10", Timestamp: ts, Method: "GET", Path: "/", Status: 200, BodyBytes: 100},
+		Entry:      &parser.LogEntry{IP: "203.0.113.10", Timestamp: ts, Method: "GET", VHost: "blog.example.org", Path: "/", Status: 200, BodyBytes: 100},
 	}
 
 	if ins, err := st.InsertBatch(srv.ID, srcID, []IngestRecord{baseRec}); err != nil || ins != 1 {
@@ -191,8 +191,11 @@ func TestRotationDedupArchiveMatchingAndStaleReset(t *testing.T) {
 		}
 	}
 
-	// Distinct virtual host log file with same offset/timestamp must NOT collide
+	// Distinct virtual host log file with different VHost must NOT collide
+	otherEntry := *baseRec.Entry
+	otherEntry.VHost = "other.example.org"
 	otherVHost := baseRec
+	otherVHost.Entry = &otherEntry
 	otherVHost.RemotePath = "/var/log/nginx/other.access.log.2.gz"
 	if ins, err := st.InsertBatch(srv.ID, srcID, []IngestRecord{otherVHost}); err != nil || ins != 1 {
 		t.Fatalf("distinct vhost stream should insert 1 row, got %d (%v)", ins, err)
@@ -259,5 +262,129 @@ func TestRotationDedupArchiveMatchingAndStaleReset(t *testing.T) {
 	unresolved, err := st.CountUnresolvedIPs()
 	if err != nil || unresolved != 1 {
 		t.Fatalf("CountUnresolvedIPs = %d, %v (want 1)", unresolved, err)
+	}
+}
+
+func TestSameHostDedup_CrossHostProxy_And_LoopbackCollapse(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "dedup_policy.db")
+	st, err := New(dbPath)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer st.Close()
+
+	srvA, err := st.CreateServer(Server{
+		Name:      "edge-01",
+		Transport: TransportLocal,
+		Enabled:   true,
+		Sources: []LogSource{
+			{Name: "nginx-all", Path: "/var/log/nginx", Format: parser.FormatConfig{Engine: "auto"}, Enabled: true},
+			{Name: "nginx-overlap", Path: "/var/log/nginx/access.log", Format: parser.FormatConfig{Engine: "auto"}, Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvB, err := st.CreateServer(Server{
+		Name:      "origin-01",
+		Transport: TransportLocal,
+		Enabled:   true,
+		Sources:   []LogSource{{Name: "nginx-origin", Path: "/var/log/nginx", Format: parser.FormatConfig{Engine: "auto"}, Enabled: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC)
+
+	// 1. Overlapping sources on the SAME server must deduplicate to 1 row
+	rec1 := IngestRecord{
+		RemotePath: "/var/log/nginx/access.log",
+		LineOffset: 0,
+		RawLine:    "raw-1",
+		Entry:      &parser.LogEntry{IP: "203.0.113.10", Timestamp: ts, Method: "GET", VHost: "blog.example.org", Path: "/post/1", Status: 200, BodyBytes: 1200, UserAgent: "Mozilla/5.0"},
+	}
+	if ins, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{rec1}); err != nil || ins != 1 {
+		t.Fatalf("source 0 insert = %d, %v", ins, err)
+	}
+	if ins, err := st.InsertBatch(srvA.ID, srvA.Sources[1].ID, []IngestRecord{rec1}); err != nil || ins != 0 {
+		t.Fatalf("overlapping source 1 on same host should insert 0, got %d (%v)", ins, err)
+	}
+
+	// 2. Cross-host reverse proxy: same request arriving on origin-01 MUST count independently!
+	if ins, err := st.InsertBatch(srvB.ID, srvB.Sources[0].ID, []IngestRecord{rec1}); err != nil || ins != 1 {
+		t.Fatalf("cross-host proxy on srvB should count independently (1), got %d (%v)", ins, err)
+	}
+
+	// 3a. Same-host local loopback hop (external front.log first, then 127.0.0.1 back.log) -> count ONCE
+	backLoopback := IngestRecord{
+		RemotePath: "/var/log/nginx/backend.access.log",
+		LineOffset: 42,
+		RawLine:    "raw-back-1",
+		Entry:      &parser.LogEntry{IP: "127.0.0.1", Timestamp: ts.Add(time.Second), Method: "GET", VHost: "127.0.0.1", Path: "/post/1", Status: 200, BodyBytes: 1200, UserAgent: "Mozilla/5.0"},
+	}
+	if ins, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{backLoopback}); err != nil || ins != 0 {
+		t.Fatalf("loopback shadow hop should be skipped (0), got %d (%v)", ins, err)
+	}
+
+	// 3b. Reverse ingest order (127.0.0.1 back.log first, then real client IP front.log) -> replace loopback with real IP!
+	ts2 := ts.Add(10 * time.Second)
+	backFirst := IngestRecord{
+		RemotePath: "/var/log/nginx/backend.access.log",
+		LineOffset: 100,
+		RawLine:    "raw-back-2",
+		Entry:      &parser.LogEntry{IP: "127.0.0.1", Timestamp: ts2, Method: "GET", VHost: "localhost", Path: "/post/2", Status: 200, BodyBytes: 2400, UserAgent: "Chrome/131"},
+	}
+	frontSecond := IngestRecord{
+		RemotePath: "/var/log/nginx/frontend.access.log",
+		LineOffset: 200,
+		RawLine:    "raw-front-2",
+		Entry:      &parser.LogEntry{IP: "198.51.100.77", Timestamp: ts2, Method: "GET", VHost: "blog.example.org", Path: "/post/2", Status: 200, BodyBytes: 2400, UserAgent: "Chrome/131"},
+	}
+	if _, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{backFirst}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{frontSecond}); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := st.QueryRequests(QueryFilter{ServerIDs: []string{srvA.ID}, Path: "/post/2"})
+	if err != nil || q2.Total != 1 || q2.Rows[0].IP != "198.51.100.77" {
+		t.Fatalf("expected loopback row to be replaced by real IP 198.51.100.77, got %+v (%v)", q2, err)
+	}
+
+	// 4. Local loopback-to-loopback proxy on the same host -> count ONCE
+	ts3 := ts.Add(20 * time.Second)
+	loop1 := IngestRecord{
+		RemotePath: "/var/log/nginx/frontend.access.log",
+		LineOffset: 300,
+		RawLine:    "raw-loop-1",
+		Entry:      &parser.LogEntry{IP: "127.0.0.1", Timestamp: ts3, Method: "GET", VHost: "internal", Path: "/ping", Status: 200, BodyBytes: 4, UserAgent: "Go-http-client/1.1"},
+	}
+	loop2 := IngestRecord{
+		RemotePath: "/var/log/nginx/backend.access.log",
+		LineOffset: 350,
+		RawLine:    "raw-loop-2",
+		Entry:      &parser.LogEntry{IP: "127.0.0.1", Timestamp: ts3, Method: "GET", VHost: "upstream", Path: "/ping", Status: 200, BodyBytes: 4, UserAgent: "Go-http-client/1.1"},
+	}
+	if ins, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{loop1, loop2}); err != nil || ins != 1 {
+		t.Fatalf("local loopback-to-loopback hop should count once (1), got %d (%v)", ins, err)
+	}
+
+	// 5. Same-host double-logging with set_real_ip_from 127.0.0.1 (identical external IP across two log files) -> count ONCE
+	ts4 := ts.Add(30 * time.Second)
+	ext1 := IngestRecord{
+		RemotePath: "/var/log/nginx/access.log",
+		LineOffset: 400,
+		RawLine:    "raw-ext-1",
+		Entry:      &parser.LogEntry{IP: "203.0.113.88", Timestamp: ts4, Method: "POST", VHost: "api.example.org", Path: "/v1/echo", Status: 201, BodyBytes: 64, UserAgent: "curl/8.7.1"},
+	}
+	ext2 := IngestRecord{
+		RemotePath: "/var/log/nginx/api.access.log",
+		LineOffset: 50,
+		RawLine:    "raw-ext-2",
+		Entry:      &parser.LogEntry{IP: "203.0.113.88", Timestamp: ts4, Method: "POST", VHost: "api.example.org", Path: "/v1/echo", Status: 201, BodyBytes: 64, UserAgent: "curl/8.7.1"},
+	}
+	if ins, err := st.InsertBatch(srvA.ID, srvA.Sources[0].ID, []IngestRecord{ext1, ext2}); err != nil || ins != 1 {
+		t.Fatalf("same-host double-logged external request should count once (1), got %d (%v)", ins, err)
 	}
 }

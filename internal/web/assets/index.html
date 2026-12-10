@@ -591,19 +591,26 @@
                     <option value="off">Disabled</option>
                   </select>
                 </label>
+                <label class="checkbox-field">
+                  <input type="checkbox" id="s-auto-mmdb" checked>
+                  <span data-i18n="settings.autoUpdateMMDB">自動下載並每月更新免費離線 MMDB（DB-IP Lite City + ASN，免金鑰）</span>
+                </label>
                 <label class="field">
                   <span data-i18n="settings.cityMMDB">City / Country MMDB 路徑</span>
-                  <input type="text" id="s-city-mmdb" placeholder="/path/to/GeoLite2-City.mmdb">
+                  <input type="text" id="s-city-mmdb" placeholder="留空自動使用內建託管 MMDB，或填入自訂 .mmdb 路徑">
                 </label>
                 <label class="field">
                   <span data-i18n="settings.asnMMDB">ASN MMDB 路徑</span>
-                  <input type="text" id="s-asn-mmdb" placeholder="/path/to/GeoLite2-ASN.mmdb">
+                  <input type="text" id="s-asn-mmdb" placeholder="留空自動使用內建託管 MMDB，或填入自訂 .mmdb 路徑">
                 </label>
                 <label class="field">
                   <span data-i18n="settings.geoEndpoint">線上 Geo API 網址範本</span>
                   <input type="text" id="s-geo-endpoint" placeholder="https://ipwho.is/{ip}">
                 </label>
                 <div class="status-box" id="geo-status-box"></div>
+                <div class="form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-update-mmdb" data-i18n="settings.updateMMDBNow">立即下載／更新離線 MMDB</button>
+                </div>
 
                 <hr class="divider">
                 <span class="editorial-kicker">SSH &amp; RETENTION</span>

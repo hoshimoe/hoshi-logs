@@ -54,10 +54,14 @@ type Store interface {
 
 // Config configures the Resolver at startup or runtime reload.
 type Config struct {
-	Mode           string        `json:"geo_mode"`       // off | mmdb | online | hybrid
-	CityMMDBPath   string        `json:"mmdb_city_path"` // Path to GeoLite2-City/Country or DB-IP MMDB
-	ASNMMDBPath    string        `json:"mmdb_asn_path"`  // Path to GeoLite2-ASN or DB-IP ASN MMDB
-	OnlineEndpoint string        `json:"geo_endpoint"`   // URL template with {ip}
+	Mode           string        `json:"geo_mode"`         // off | mmdb | online | hybrid
+	CityMMDBPath   string        `json:"mmdb_city_path"`   // Custom path to GeoLite2-City/Country or DB-IP MMDB
+	ASNMMDBPath    string        `json:"mmdb_asn_path"`    // Custom path to GeoLite2-ASN or DB-IP ASN MMDB
+	AutoUpdateMMDB bool          `json:"auto_update_mmdb"` // Auto-download & monthly update free DB-IP Lite MMDBs
+	OnlineEndpoint string        `json:"geo_endpoint"`     // URL template with {ip}
+	DataDir        string        `json:"-"`                // Managed local directory for auto-downloaded MMDBs
+	MMDBBaseURL    string        `json:"-"`                // Optional mirror/test override for DB-IP Lite base URL
+	OnMMDBUpdated  func()        `json:"-"`                // Optional callback when managed MMDBs finish updating
 	BatchSize      int           `json:"-"`
 	ScanInterval   time.Duration `json:"-"`
 	OnlineDelay    time.Duration `json:"-"`
@@ -68,12 +72,21 @@ type Resolver struct {
 	store  Store
 	client *http.Client
 
-	mu      sync.RWMutex
-	cfg     Config
-	cityDB  *maxminddb.Reader
-	asnDB   *maxminddb.Reader
-	cityErr string
-	asnErr  string
+	mu          sync.RWMutex
+	cfg         Config
+	cityDB      *maxminddb.Reader
+	asnDB       *maxminddb.Reader
+	cityActive  string
+	asnActive   string
+	cityManaged bool
+	asnManaged  bool
+	cityErr     string
+	asnErr      string
+	meta        MMDBMetadata
+	updateErr   string
+
+	updateMu sync.Mutex
+	updating bool
 
 	wakeCh chan struct{}
 }
@@ -108,18 +121,47 @@ func (r *Resolver) Configure(cfg Config) {
 	}
 
 	r.mu.Lock()
-	oldCityPath := r.cfg.CityMMDBPath
-	oldASNPath := r.cfg.ASNMMDBPath
+	// Preserve runtime-wired DataDir / MMDBBaseURL / OnMMDBUpdated across Settings updates when omitted.
+	if cfg.DataDir == "" {
+		cfg.DataDir = r.cfg.DataDir
+	}
+	if cfg.MMDBBaseURL == "" {
+		cfg.MMDBBaseURL = r.cfg.MMDBBaseURL
+	}
+	if cfg.OnMMDBUpdated == nil {
+		cfg.OnMMDBUpdated = r.cfg.OnMMDBUpdated
+	}
 	r.cfg = cfg
+	r.meta = loadMMDBMeta(cfg.DataDir)
 
-	if cfg.CityMMDBPath != oldCityPath || (cfg.CityMMDBPath != "" && r.cityDB == nil) {
+	effCity := strings.TrimSpace(cfg.CityMMDBPath)
+	cityManaged := false
+	if effCity == "" && cfg.DataDir != "" {
+		if managed := r.managedCityPath(cfg.DataDir); fileExistsNonEmpty(managed) {
+			effCity = managed
+			cityManaged = true
+		}
+	}
+
+	effASN := strings.TrimSpace(cfg.ASNMMDBPath)
+	asnManaged := false
+	if effASN == "" && cfg.DataDir != "" {
+		if managed := r.managedASNPath(cfg.DataDir); fileExistsNonEmpty(managed) {
+			effASN = managed
+			asnManaged = true
+		}
+	}
+
+	if effCity != r.cityActive || (effCity != "" && r.cityDB == nil) {
 		if r.cityDB != nil {
 			_ = r.cityDB.Close()
 			r.cityDB = nil
 		}
+		r.cityActive = effCity
+		r.cityManaged = cityManaged
 		r.cityErr = ""
-		if p := strings.TrimSpace(cfg.CityMMDBPath); p != "" {
-			db, err := maxminddb.Open(p)
+		if effCity != "" {
+			db, err := maxminddb.Open(effCity)
 			if err != nil {
 				r.cityErr = err.Error()
 			} else {
@@ -128,14 +170,16 @@ func (r *Resolver) Configure(cfg Config) {
 		}
 	}
 
-	if cfg.ASNMMDBPath != oldASNPath || (cfg.ASNMMDBPath != "" && r.asnDB == nil) {
+	if effASN != r.asnActive || (effASN != "" && r.asnDB == nil) {
 		if r.asnDB != nil {
 			_ = r.asnDB.Close()
 			r.asnDB = nil
 		}
+		r.asnActive = effASN
+		r.asnManaged = asnManaged
 		r.asnErr = ""
-		if p := strings.TrimSpace(cfg.ASNMMDBPath); p != "" {
-			db, err := maxminddb.Open(p)
+		if effASN != "" {
+			db, err := maxminddb.Open(effASN)
 			if err != nil {
 				r.asnErr = err.Error()
 			} else {
@@ -147,24 +191,52 @@ func (r *Resolver) Configure(cfg Config) {
 	r.Trigger()
 }
 
-// Status reports whether MMDB readers are loaded for diagnostics in the UI.
+// Status reports whether MMDB readers are loaded and auto-update metadata for diagnostics in the UI.
 type Status struct {
-	Mode       string `json:"mode"`
-	CityLoaded bool   `json:"city_loaded"`
-	CityError  string `json:"city_error,omitempty"`
-	ASNLoaded  bool   `json:"asn_loaded"`
-	ASNError   string `json:"asn_error,omitempty"`
+	Mode        string `json:"mode"`
+	CityLoaded  bool   `json:"city_loaded"`
+	CityManaged bool   `json:"city_managed"`
+	CityEdition string `json:"city_edition,omitempty"`
+	CityError   string `json:"city_error,omitempty"`
+	ASNLoaded   bool   `json:"asn_loaded"`
+	ASNManaged  bool   `json:"asn_managed"`
+	ASNEdition  string `json:"asn_edition,omitempty"`
+	ASNError    string `json:"asn_error,omitempty"`
+	AutoUpdate  bool   `json:"auto_update"`
+	Updating    bool   `json:"updating"`
+	UpdatedAt   int64  `json:"updated_at,omitempty"`
+	UpdateError string `json:"update_error,omitempty"`
+	Provider    string `json:"provider,omitempty"`
+	DataDir     string `json:"data_dir,omitempty"`
 }
 
 func (r *Resolver) Status() Status {
+	r.updateMu.Lock()
+	updating := r.updating
+	r.updateMu.Unlock()
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	updErr := r.updateErr
+	if updErr == "" {
+		updErr = r.meta.LastError
+	}
 	return Status{
-		Mode:       r.cfg.Mode,
-		CityLoaded: r.cityDB != nil,
-		CityError:  r.cityErr,
-		ASNLoaded:  r.asnDB != nil,
-		ASNError:   r.asnErr,
+		Mode:        r.cfg.Mode,
+		CityLoaded:  r.cityDB != nil,
+		CityManaged: r.cityManaged,
+		CityEdition: r.meta.CityEdition,
+		CityError:   r.cityErr,
+		ASNLoaded:   r.asnDB != nil,
+		ASNManaged:  r.asnManaged,
+		ASNEdition:  r.meta.ASNEdition,
+		ASNError:    r.asnErr,
+		AutoUpdate:  r.cfg.AutoUpdateMMDB,
+		Updating:    updating,
+		UpdatedAt:   r.meta.UpdatedAt,
+		UpdateError: updErr,
+		Provider:    r.meta.Provider,
+		DataDir:     r.cfg.DataDir,
 	}
 }
 
@@ -174,6 +246,13 @@ func (r *Resolver) Trigger() {
 	case r.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// SetOnMMDBUpdated registers a callback invoked after managed MMDB files finish updating.
+func (r *Resolver) SetOnMMDBUpdated(fn func()) {
+	r.mu.Lock()
+	r.cfg.OnMMDBUpdated = fn
+	r.mu.Unlock()
 }
 
 // Close closes any open MMDB handles.
@@ -190,14 +269,27 @@ func (r *Resolver) Close() {
 	}
 }
 
-// Run loops until ctx is cancelled, resolving batches of uncached IPs.
+// Run loops until ctx is cancelled, auto-updating managed MMDB files and resolving uncached IPs.
 func (r *Resolver) Run(ctx context.Context) {
+	// Kick off initial managed MMDB auto-download / freshness check asynchronously.
+	go func() {
+		_ = r.EnsureMMDB(ctx, false)
+	}()
+
+	mmdbTick := time.NewTicker(24 * time.Hour)
+	defer mmdbTick.Stop()
+
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-mmdbTick.C:
+			go func() {
+				_ = r.EnsureMMDB(ctx, false)
+			}()
+			continue
 		case <-r.wakeCh:
 			if !timer.Stop() {
 				select {
@@ -215,7 +307,7 @@ func (r *Resolver) Run(ctx context.Context) {
 
 		r.mu.RLock()
 		interval := r.cfg.ScanInterval
-		hasMMDB := r.cityDB != nil || r.asnDB != nil
+		hasCity := r.cityDB != nil
 		r.mu.RUnlock()
 
 		nextWait := interval
@@ -225,8 +317,8 @@ func (r *Resolver) Run(ctx context.Context) {
 				nextWait = 30 * time.Second
 			}
 		case hasMore:
-			if hasMMDB {
-				nextWait = 500 * time.Millisecond
+			if hasCity {
+				nextWait = 50 * time.Millisecond // Drain thousands of IPs offline in seconds
 			} else {
 				nextWait = 2 * time.Second
 			}
@@ -294,8 +386,11 @@ func (r *Resolver) resolveBatch(ctx context.Context) (bool, error) {
 			}
 		}
 
-		// Online fallback
+		// Online fallback (skip while managed offline MMDB is actively downloading to avoid wasting online quota)
 		if cfg.Mode == ModeOnline || cfg.Mode == ModeHybrid {
+			if cfg.Mode == ModeHybrid && r.IsUpdating() {
+				return false, nil
+			}
 			intel, err := r.lookupOnline(ctx, cfg.OnlineEndpoint, ipStr)
 			if err != nil {
 				if sentOnline == 0 {
@@ -319,6 +414,13 @@ func (r *Resolver) hasCityDB() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.cityDB != nil
+}
+
+// IsUpdating reports whether managed MMDB databases are currently being downloaded.
+func (r *Resolver) IsUpdating() bool {
+	r.updateMu.Lock()
+	defer r.updateMu.Unlock()
+	return r.updating
 }
 
 type mmdbCityRecord struct {

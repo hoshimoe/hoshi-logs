@@ -99,16 +99,26 @@ func runServe(args []string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	mmdbDir := ""
+	if *dbPath != ":memory:" {
+		mmdbDir = filepath.Join(filepath.Dir(*dbPath), "mmdb")
+	}
+
 	geoResolver := geo.New(store, geo.Config{
 		Mode:           settings.GeoMode,
 		CityMMDBPath:   settings.CityMMDBPath,
 		ASNMMDBPath:    settings.ASNMMDBPath,
+		AutoUpdateMMDB: settings.AutoUpdateMMDB,
 		OnlineEndpoint: settings.GeoEndpoint,
+		DataDir:        mmdbDir,
 	})
 	defer geoResolver.Close()
-	go geoResolver.Run(ctx)
 
 	syncMgr := syncer.New(ctx, store, geoResolver)
+	geoResolver.SetOnMMDBUpdated(func() {
+		syncMgr.EmitMMDBUpdated()
+	})
+	go geoResolver.Run(ctx)
 	if !*noPoll {
 		go syncMgr.RunScheduler(ctx)
 	}

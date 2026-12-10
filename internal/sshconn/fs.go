@@ -355,8 +355,23 @@ func (f *ExecFS) OpenRange(remotePath string, offset int64) (io.ReadCloser, erro
 	return &execStreamReader{sess: sess, stdout: stdout, stderr: &stderr}, nil
 }
 
-// TailStream follows a remote file live using `tail -F -c +<offset+1>` until ctx is cancelled.
+// TailStream follows a single remote file live using `tail -F -c +<offset+1>` until ctx is cancelled.
 func TailStream(ctx context.Context, client *ssh.Client, useSudo bool, remotePath string, offset int64, onLine func(line string, byteOffset int64) error) error {
+	return TailMultiStream(ctx, client, useSudo, []string{remotePath}, func(_ string, line string) error {
+		err := onLine(line, offset)
+		offset += int64(len(line)) + 1
+		return err
+	})
+}
+
+// TailMultiStream opens a single persistent SSH `tail -F -n 0` session following one or more
+// active remote log files in real time (zero polling), with SSH keepalives and GNU multi-file
+// header tracking (`==> /path/to/file <==`).
+func TailMultiStream(ctx context.Context, client *ssh.Client, useSudo bool, remotePaths []string, onLine func(remotePath, line string) error) error {
+	if len(remotePaths) == 0 {
+		return fmt.Errorf("no active log files to tail")
+	}
+
 	sess, err := client.NewSession()
 	if err != nil {
 		return err
@@ -373,13 +388,22 @@ func TailStream(ctx context.Context, client *ssh.Client, useSudo bool, remotePat
 	if useSudo {
 		prefix = "sudo -n "
 	}
-	startByte := offset + 1
-	if startByte < 1 {
-		startByte = 1
+
+	quoted := make([]string, len(remotePaths))
+	validPaths := make(map[string]bool, len(remotePaths))
+	for i, p := range remotePaths {
+		quoted[i] = shellQuote(p)
+		validPaths[p] = true
 	}
-	// GNU tail supports -F (follow by name across logrotate); fallback to -f if unavailable.
-	q := shellQuote(remotePath)
-	cmd := fmt.Sprintf("(%stail -F -c +%d -- %s 2>/dev/null || %stail -f -c +%d -- %s)", prefix, startByte, q, prefix, startByte, q)
+	pathList := strings.Join(quoted, " ")
+
+	var cmd string
+	if len(remotePaths) == 1 {
+		cmd = fmt.Sprintf("(%stail -F -n 0 -- %s 2>/dev/null || %stail -f -n 0 -- %s)", prefix, pathList, prefix, pathList)
+	} else {
+		// GNU tail prints `==> <path> <==` whenever output switches between followed files.
+		cmd = fmt.Sprintf("(%stail -F -n 0 -v -- %s 2>/dev/null || %stail -f -n 0 -- %s)", prefix, pathList, prefix, pathList)
+	}
 	if err := sess.Start(cmd); err != nil {
 		_ = sess.Close()
 		return err
@@ -387,26 +411,39 @@ func TailStream(ctx context.Context, client *ssh.Client, useSudo bool, remotePat
 
 	done := make(chan struct{})
 	go func() {
-		select {
-		case <-ctx.Done():
-			_ = sess.Signal(ssh.SIGTERM)
-			time.Sleep(100 * time.Millisecond)
-			_ = sess.Close()
-		case <-done:
+		keepalive := time.NewTicker(25 * time.Second)
+		defer keepalive.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				_ = sess.Signal(ssh.SIGTERM)
+				time.Sleep(100 * time.Millisecond)
+				_ = sess.Close()
+				return
+			case <-keepalive.C:
+				_, _, _ = client.SendRequest("keepalive@openssh.com", true, nil)
+			case <-done:
+				return
+			}
 		}
 	}()
 
 	reader := bufio.NewReaderSize(stdout, 256*1024)
-	curOffset := offset
+	currentPath := remotePaths[0]
 	var readErr error
 	for {
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
-			lineOffset := curOffset
-			curOffset += int64(len(line))
 			trimmed := strings.TrimRight(line, "\r\n")
 			if trimmed != "" {
-				if cbErr := onLine(trimmed, lineOffset); cbErr != nil {
+				if len(remotePaths) > 1 && strings.HasPrefix(trimmed, "==> ") && strings.HasSuffix(trimmed, " <==") {
+					hdr := strings.TrimSuffix(strings.TrimPrefix(trimmed, "==> "), " <==")
+					if validPaths[hdr] {
+						currentPath = hdr
+						continue
+					}
+				}
+				if cbErr := onLine(currentPath, trimmed); cbErr != nil {
 					readErr = cbErr
 					break
 				}

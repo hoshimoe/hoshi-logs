@@ -194,3 +194,43 @@ func TestLogrotateShiftProducesZeroDuplicatesAndSkipsShiftedArchive(t *testing.T
 		t.Fatalf("expected 5 total unique requests after rotation, got %+v (%v)", stats, err)
 	}
 }
+
+func TestGracefulStopTailProducesNoError(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "access.log")
+	if err := os.WriteFile(logFile, []byte("198.51.100.1 - - [10/Dec/2026:10:00:00 +0000] \"GET / HTTP/1.1\" 200 100 \"-\" \"Mozilla/5.0\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := storage.New(filepath.Join(dir, "tail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := st.CreateServer(storage.Server{
+		Name:      "local-tail",
+		Transport: storage.TransportLocal,
+		Enabled:   true,
+		Sources:   []storage.LogSource{{Name: "nginx", Path: logFile, Format: parser.FormatConfig{Engine: "auto"}, Enabled: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := New(context.Background(), st, nil)
+	if err := mgr.StartTail(srv.ID); err != nil {
+		t.Fatalf("StartTail: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	mgr.StopTail(srv.ID)
+	time.Sleep(150 * time.Millisecond)
+
+	got, err := st.GetServer(srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus == "error" || got.LastError != "" {
+		t.Fatalf("StopTail must not leave an error state, got status=%q err=%q", got.LastStatus, got.LastError)
+	}
+}

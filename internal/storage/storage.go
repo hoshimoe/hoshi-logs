@@ -130,6 +130,7 @@ type AppSettings struct {
 	GeoMode         string   `json:"geo_mode"`       // off | mmdb | online | hybrid
 	CityMMDBPath    string   `json:"mmdb_city_path"`
 	ASNMMDBPath     string   `json:"mmdb_asn_path"`
+	AutoUpdateMMDB  bool     `json:"auto_update_mmdb"` // auto-download & monthly refresh free DB-IP Lite MMDBs
 	GeoEndpoint     string   `json:"geo_endpoint"`
 	DefaultPollSec  int      `json:"default_poll_sec"`   // default polling interval for new servers
 	AutoSyncOnStart bool     `json:"auto_sync_on_start"` // trigger sync on launch
@@ -144,6 +145,7 @@ func DefaultSettings() AppSettings {
 	return AppSettings{
 		RetentionDays:   365,
 		GeoMode:         geo.ModeHybrid,
+		AutoUpdateMMDB:  true,
 		GeoEndpoint:     geo.DefaultOnlineEndpoint,
 		DefaultPollSec:  0, // manual-first for local tool; user can enable periodic polling per server
 		AutoSyncOnStart: false,
@@ -303,9 +305,9 @@ func (s *Store) migrate() error {
 			browser TEXT NOT NULL DEFAULT '',
 			client_type TEXT NOT NULL DEFAULT 'human',
 			bot_name TEXT NOT NULL DEFAULT '',
+			stream_path TEXT NOT NULL DEFAULT '',
 			dedup_hash BLOB NOT NULL
 		);
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_dedup ON requests(source_id, dedup_hash);
 		CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests(ts_unix DESC);
 		CREATE INDEX IF NOT EXISTS idx_requests_server_ts ON requests(server_id, ts_unix DESC);
 		CREATE INDEX IF NOT EXISTS idx_requests_source_ts ON requests(source_id, ts_unix DESC);
@@ -313,6 +315,7 @@ func (s *Store) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_requests_status_ts ON requests(status, ts_unix DESC);
 		CREATE INDEX IF NOT EXISTS idx_requests_vhost_ts ON requests(vhost, ts_unix DESC);
 		CREATE INDEX IF NOT EXISTS idx_requests_client_ts ON requests(client_type, ts_unix DESC);
+		CREATE INDEX IF NOT EXISTS idx_requests_server_hop ON requests(server_id, ts_unix, method, path, status);
 
 		CREATE TABLE IF NOT EXISTS ip_intel (
 			ip TEXT PRIMARY KEY,
@@ -360,6 +363,24 @@ func (s *Store) migrate() error {
 	}
 	_, _ = s.db.Exec(`ALTER TABLE log_sources ADD COLUMN recursive INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE log_sources ADD COLUMN exclude_paths TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE requests ADD COLUMN stream_path TEXT NOT NULL DEFAULT ''`)
+
+	// Upgrade per-source unique index to per-server unique index (same-host dedup across overlapping sources,
+	// while keeping cross-host reverse proxy logs completely independent).
+	var hasServerDedup int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_requests_server_dedup'`).Scan(&hasServerDedup)
+	if hasServerDedup == 0 {
+		// Safely drop any existing exact (server_id, dedup_hash) duplicates before creating the unique index.
+		_, _ = s.db.Exec(`
+			DELETE FROM requests
+			WHERE id NOT IN (
+				SELECT MIN(id) FROM requests GROUP BY server_id, dedup_hash
+			)`)
+		_, _ = s.db.Exec(`DROP INDEX IF EXISTS idx_requests_dedup`)
+		if _, err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_server_dedup ON requests(server_id, dedup_hash)`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

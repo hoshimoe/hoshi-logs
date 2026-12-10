@@ -75,6 +75,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync/runs", s.handleSyncRuns)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleSaveSettings)
+	mux.HandleFunc("POST /api/geo/mmdb/update", s.handleUpdateMMDB)
 	mux.HandleFunc("POST /api/maintenance/prune", s.handlePrune)
 }
 
@@ -748,8 +749,16 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			Mode:           cfg.GeoMode,
 			CityMMDBPath:   cfg.CityMMDBPath,
 			ASNMMDBPath:    cfg.ASNMMDBPath,
+			AutoUpdateMMDB: cfg.AutoUpdateMMDB,
 			OnlineEndpoint: cfg.GeoEndpoint,
 		})
+		if cfg.AutoUpdateMMDB && (cfg.GeoMode == geo.ModeHybrid || cfg.GeoMode == geo.ModeMMDB) {
+			go func() {
+				bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer bgCancel()
+				_ = s.geo.EnsureMMDB(bgCtx, false)
+			}()
+		}
 	}
 	var geoStatus geo.Status
 	if s.geo != nil {
@@ -759,6 +768,29 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		"status":     "ok",
 		"settings":   cfg,
 		"geo_status": geoStatus,
+	})
+}
+
+func (s *Server) handleUpdateMMDB(w http.ResponseWriter, r *http.Request) {
+	if s.geo == nil {
+		writeError(w, http.StatusBadRequest, "geo resolver unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	err := s.geo.EnsureMMDB(ctx, true)
+	status := s.geo.Status()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"status":     "error",
+			"error":      err.Error(),
+			"geo_status": status,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"geo_status": status,
 	})
 }
 

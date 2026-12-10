@@ -3,6 +3,7 @@ package storage
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"net"
 	"path"
 	"regexp"
 	"strings"
@@ -111,8 +112,27 @@ func computeDedupHash(r IngestRecord) []byte {
 	return sum[:16]
 }
 
+func isLoopbackIP(ipStr string) bool {
+	if ipStr == "127.0.0.1" || ipStr == "::1" {
+		return true
+	}
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	return ip != nil && ip.IsLoopback()
+}
+
 // InsertBatch persists a batch of parsed requests for a given server & source in a single transaction.
-// Duplicate entries (same source_id + dedup_hash) are silently ignored via INSERT OR IGNORE.
+//
+// Deduplication policy (strictly scoped per server_id so cross-host reverse proxy hops are
+// always counted independently on each server):
+//  1. Exact same-host dedup via UNIQUE(server_id, dedup_hash) collapses overlapping LogSources
+//     and daily logrotate renames on the same host.
+//  2. Local loopback collapse: if a request on the same host is logged both externally and via
+//     a local loopback hop (127.0.0.1 / ::1), or looped back through multiple local proxies,
+//     it is counted once (always preferring the real non-loopback client IP).
+//  3. Same-host multi-stream double-log collapse: if two distinct log files on the same host
+//     record the identical client request within ±1s (e.g. global access.log + vhost log, or
+//     local proxy with set_real_ip_from 127.0.0.1), only the first copy is kept.
+//
 // Returns the count of newly inserted rows.
 func (s *Store) InsertBatch(serverID, sourceID string, records []IngestRecord) (int, error) {
 	if len(records) == 0 {
@@ -128,12 +148,62 @@ func (s *Store) InsertBatch(serverID, sourceID string, records []IngestRecord) (
 		INSERT OR IGNORE INTO requests (
 			server_id, source_id, ts_unix, ip, method, vhost, path, query, protocol,
 			status, body_bytes, req_time_ms, referer, referer_host, user_agent,
-			os, browser, client_type, bot_name, dedup_hash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			os, browser, client_type, bot_name, stream_path, dedup_hash
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
+
+	// Prepared statements for same-host loopback & multi-stream proxy-hop collapse.
+	findLoopbackMatchStmt, err := tx.Prepare(`
+		SELECT id FROM requests
+		WHERE server_id = ? AND ts_unix BETWEEN ? AND ? AND method = ? AND path = ? AND status = ?
+		  AND query = ?
+		  AND (
+		      (ip NOT IN ('127.0.0.1', '::1') AND (user_agent = ? OR body_bytes = ?))
+		   OR (ip IN ('127.0.0.1', '::1') AND body_bytes = ? AND user_agent = ?
+		       AND (stream_path <> ? OR (ts_unix = ? AND vhost = ?)))
+		  )
+		LIMIT 1`)
+	if err != nil {
+		return 0, err
+	}
+	defer findLoopbackMatchStmt.Close()
+
+	deleteShadowLoopbackStmt, err := tx.Prepare(`
+		DELETE FROM requests
+		WHERE id IN (
+			SELECT id FROM requests
+			WHERE server_id = ? AND ts_unix BETWEEN ? AND ? AND method = ? AND path = ? AND status = ?
+			  AND query = ? AND ip IN ('127.0.0.1', '::1')
+			  AND (user_agent = ? OR body_bytes = ?)
+			LIMIT 1
+		)`)
+	if err != nil {
+		return 0, err
+	}
+	defer deleteShadowLoopbackStmt.Close()
+
+	findCrossStreamDupStmt, err := tx.Prepare(`
+		SELECT id FROM requests
+		WHERE server_id = ? AND ts_unix BETWEEN ? AND ? AND method = ? AND path = ? AND status = ?
+		  AND query = ? AND ip = ? AND body_bytes = ? AND user_agent = ?
+		  AND (vhost = ? OR vhost = '' OR ? = '')
+		  AND stream_path <> '' AND stream_path <> ?
+		LIMIT 1`)
+	if err != nil {
+		return 0, err
+	}
+	defer findCrossStreamDupStmt.Close()
+
+	// Fast batch-level hints so single-stream servers without loopback traffic incur zero extra lookups.
+	firstStream := NormalizeLogStreamPath(records[0].RemotePath)
+	var hasOtherStreamInt, hasLoopbackInt int
+	_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM requests WHERE server_id = ? AND stream_path <> '' AND stream_path <> ? LIMIT 1)`, serverID, firstStream).Scan(&hasOtherStreamInt)
+	_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM requests WHERE server_id = ? AND ip IN ('127.0.0.1', '::1') LIMIT 1)`, serverID).Scan(&hasLoopbackInt)
+	hasOtherStream := hasOtherStreamInt != 0
+	hasLoopback := hasLoopbackInt != 0
 
 	inserted := 0
 	for _, rec := range records {
@@ -141,13 +211,54 @@ func (s *Store) InsertBatch(serverID, sourceID string, records []IngestRecord) (
 		if e == nil {
 			continue
 		}
+		ts := e.Timestamp.UTC().Unix()
+		streamPath := NormalizeLogStreamPath(rec.RemotePath)
+		if streamPath != "" && streamPath != firstStream {
+			hasOtherStream = true
+		}
+		loopback := isLoopbackIP(e.IP)
+
+		if loopback {
+			// Skip if this local loopback hop already has a matching external or prior loopback entry on the same host.
+			var existingID int64
+			qerr := findLoopbackMatchStmt.QueryRow(
+				serverID, ts-2, ts+2, e.Method, e.Path, e.Status,
+				e.Query, e.UserAgent, e.BodyBytes,
+				e.BodyBytes, e.UserAgent, streamPath, ts, e.VHost,
+			).Scan(&existingID)
+			if qerr == nil && existingID > 0 {
+				continue
+			}
+			hasLoopback = true
+		} else {
+			// If a loopback backend hop was ingested before this real client IP hop on the same host,
+			// replace the shadow loopback row with the real client IP row.
+			if hasLoopback {
+				_, _ = deleteShadowLoopbackStmt.Exec(
+					serverID, ts-2, ts+2, e.Method, e.Path, e.Status,
+					e.Query, e.UserAgent, e.BodyBytes,
+				)
+			}
+			// Collapse identical external requests double-logged across distinct log files on the same host.
+			if hasOtherStream && streamPath != "" {
+				var existingID int64
+				qerr := findCrossStreamDupStmt.QueryRow(
+					serverID, ts-1, ts+1, e.Method, e.Path, e.Status,
+					e.Query, e.IP, e.BodyBytes, e.UserAgent, e.VHost, e.VHost, streamPath,
+				).Scan(&existingID)
+				if qerr == nil && existingID > 0 {
+					continue
+				}
+			}
+		}
+
 		attr := attribution.Classify(e.UserAgent)
 		hash := computeDedupHash(rec)
 		res, err := stmt.Exec(
-			serverID, sourceID, e.Timestamp.UTC().Unix(), e.IP, e.Method, e.VHost,
+			serverID, sourceID, ts, e.IP, e.Method, e.VHost,
 			e.Path, e.Query, e.Protocol, e.Status, e.BodyBytes, e.RequestTimeMs,
 			e.Referer, e.RefererHost, e.UserAgent,
-			attr.OS, attr.Browser, attr.ClientType, attr.BotName, hash,
+			attr.OS, attr.Browser, attr.ClientType, attr.BotName, streamPath, hash,
 		)
 		if err != nil {
 			return inserted, err

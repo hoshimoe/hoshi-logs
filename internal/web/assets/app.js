@@ -1245,6 +1245,7 @@
       state.settings = s;
       if (populateForm) {
         document.getElementById('s-geo-mode').value = s.geo_mode || 'hybrid';
+        document.getElementById('s-auto-mmdb').checked = s.auto_update_mmdb !== false;
         document.getElementById('s-city-mmdb').value = s.mmdb_city_path || '';
         document.getElementById('s-asn-mmdb').value = s.mmdb_asn_path || '';
         document.getElementById('s-geo-endpoint').value = s.geo_endpoint || '';
@@ -1263,11 +1264,25 @@
 
   function renderGeoStatus(gs) {
     const box = document.getElementById('geo-status-box');
+    const updBtn = document.getElementById('btn-update-mmdb');
     if (!gs || !box) return;
+    if (updBtn) updBtn.disabled = Boolean(gs.updating);
+
+    const cityBadge = gs.city_loaded
+      ? `<span class="badge badge-ok">Loaded${gs.city_edition ? ' · ' + escapeHtml(gs.city_edition) : ''}${gs.city_managed ? ' (Auto)' : ''}</span>`
+      : (gs.updating ? '<span class="badge badge-warn">Downloading...</span>' : (gs.city_error ? `<span class="badge badge-error">${escapeHtml(gs.city_error)}</span>` : '<span class="muted">Not loaded</span>'));
+    const asnBadge = gs.asn_loaded
+      ? `<span class="badge badge-ok">Loaded${gs.asn_edition ? ' · ' + escapeHtml(gs.asn_edition) : ''}${gs.asn_managed ? ' (Auto)' : ''}</span>`
+      : (gs.updating ? '<span class="badge badge-warn">Downloading...</span>' : (gs.asn_error ? `<span class="badge badge-error">${escapeHtml(gs.asn_error)}</span>` : '<span class="muted">Not loaded</span>'));
+    const extraLine = gs.update_error
+      ? `<div class="small" style="color:var(--seal)">Last update error: ${escapeHtml(gs.update_error)}</div>`
+      : (gs.updated_at ? `<div class="small muted">${escapeHtml(gs.provider || 'DB-IP Lite (CC BY 4.0)')} · updated ${escapeHtml(fmtRelative(gs.updated_at))} · <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP.com</a></div>` : '');
+
     box.innerHTML = `
-      <div><strong>Geo Mode:</strong> <span class="mono">${escapeHtml(gs.mode)}</span></div>
-      <div>City/Country MMDB: ${gs.city_loaded ? '<span class="badge badge-ok">Loaded</span>' : (gs.city_error ? `<span class="badge badge-error">${escapeHtml(gs.city_error)}</span>` : '<span class="muted">Not configured</span>')}</div>
-      <div>ASN MMDB: ${gs.asn_loaded ? '<span class="badge badge-ok">Loaded</span>' : (gs.asn_error ? `<span class="badge badge-error">${escapeHtml(gs.asn_error)}</span>` : '<span class="muted">Not configured</span>')}</div>`;
+      <div><strong>Geo Mode:</strong> <span class="mono">${escapeHtml(gs.mode)}</span>${gs.auto_update ? ' <span class="badge badge-accent">Auto-Update</span>' : ''}</div>
+      <div>City / Country MMDB: ${cityBadge}</div>
+      <div>ASN MMDB: ${asnBadge}</div>
+      ${extraLine}`;
   }
 
   async function triggerSyncAll(trigger = 'manual') {
@@ -1401,6 +1416,9 @@
           scheduleRefresh(true, 800);
         } else if (msg.type === 'tail_started' || msg.type === 'tail_stopped') {
           scheduleRefresh(false, 300);
+        } else if (msg.type === 'mmdb_updated') {
+          toast('離線 MMDB 資料庫已自動下載並啟用，正在高速補全全部 IP 歸因', 'ok');
+          scheduleRefresh(true, 1800);
         }
       } catch (_) {}
     };
@@ -1644,6 +1662,7 @@
           method: 'PUT',
           body: {
             geo_mode: document.getElementById('s-geo-mode').value,
+            auto_update_mmdb: document.getElementById('s-auto-mmdb').checked,
             mmdb_city_path: document.getElementById('s-city-mmdb').value.trim(),
             mmdb_asn_path: document.getElementById('s-asn-mmdb').value.trim(),
             geo_endpoint: document.getElementById('s-geo-endpoint').value.trim(),
@@ -1660,6 +1679,23 @@
         toast('Settings saved', 'ok');
       } catch (err) {
         toast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('btn-update-mmdb').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      toast('正在下載最新 DB-IP Lite City + ASN 離線資料庫（約 60 MB）...');
+      try {
+        const res = await request('/api/geo/mmdb/update', { method: 'POST' });
+        if (res.geo_status) renderGeoStatus(res.geo_status);
+        toast('離線 MMDB 更新完成，已開始高速解析本機 IP！', 'ok');
+        setTimeout(() => refreshActiveTab(), 1500);
+      } catch (err) {
+        toast(err.message, 'error');
+        await loadSettings(true);
+      } finally {
+        btn.disabled = false;
       }
     });
 
