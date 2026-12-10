@@ -17,6 +17,9 @@
     tab: 'overview',
     servers: [],
     selectedServer: '',
+    selectedGroup: '',
+    fleetGroup: '',
+    sseConnected: false,
     range: '24h',
     userPickedRange: false,
     page: 0,
@@ -42,6 +45,7 @@
   function buildQueryParams(extra = {}) {
     const p = new URLSearchParams();
     if (state.selectedServer) p.set('server', state.selectedServer);
+    else if (state.selectedGroup) p.set('group', state.selectedGroup);
     if (state.range) p.set('range', state.range);
     Object.entries(state.filters).forEach(([k, v]) => {
       if (v && String(v).trim() !== '') p.set(k, String(v).trim());
@@ -155,34 +159,225 @@
     refreshActiveTab();
   }
 
+  function collectGroupSummary() {
+    const counts = new Map();
+    let ungrouped = 0;
+    state.servers.forEach((srv) => {
+      const g = (srv.group_name || '').trim();
+      if (!g) {
+        ungrouped++;
+      } else {
+        counts.set(g, (counts.get(g) || 0) + 1);
+      }
+    });
+    const names = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+    return { names, counts, ungrouped };
+  }
+
+  function syncGroupDatalist() {
+    const dl = document.getElementById('server-groups-list');
+    if (!dl) return;
+    const { names } = collectGroupSummary();
+    dl.innerHTML = names.map((g) => `<option value="${escapeHtml(g)}"></option>`).join('');
+  }
+
+  function updateSyncStatusIndicator() {
+    const ind = document.getElementById('sse-indicator');
+    const lbl = document.getElementById('sse-label');
+    if (!ind || !lbl) return;
+    ind.classList.remove('offline', 'streaming', 'syncing', 'manual');
+
+    if (!state.sseConnected) {
+      ind.classList.add('offline');
+      lbl.textContent = window.I18N.t('status.offline');
+      ind.title = '與本機 hoshi-logs 服務中斷連線';
+      return;
+    }
+    if (state.syncingAll) {
+      ind.classList.add('syncing');
+      lbl.textContent = window.I18N.t('action.syncing');
+      ind.title = '正在透過 SSH 拉取增量日誌...';
+      return;
+    }
+    const tailing = state.servers.filter((s) => s.tailing);
+    if (tailing.length > 0) {
+      ind.classList.add('streaming');
+      lbl.textContent = `${window.I18N.t('status.streaming')} (${tailing.length})`;
+      ind.title = `SSH 即時串流監看中：${tailing.map((s) => s.name).join(', ')}；點右側仍可手動補拉其他主機或歷史輪轉檔`;
+      return;
+    }
+    if (state.settings.sync_on_focus !== false) {
+      lbl.textContent = window.I18N.t('status.autoSync');
+      ind.title = '本機服務連線正常；切回視窗焦點時自動同步新增日誌，亦可點右側手動立即拉取';
+    } else {
+      ind.classList.add('manual');
+      lbl.textContent = window.I18N.t('status.manual');
+      ind.title = '本機服務連線正常；目前為手動同步模式（可於設定啟用回焦自動同步，或於遠端主機開啟即時串流）';
+    }
+  }
+
   function renderServerPills() {
     const host = document.getElementById('server-pills');
     host.innerHTML = '';
+    const { names, counts, ungrouped } = collectGroupSummary();
+
+    // Clear stale group selection if group no longer exists
+    if (state.selectedGroup && state.selectedGroup !== '__ungrouped__' && !counts.has(state.selectedGroup)) {
+      state.selectedGroup = '';
+    }
+    if (state.selectedGroup === '__ungrouped__' && ungrouped === 0) {
+      state.selectedGroup = '';
+    }
 
     const allPill = document.createElement('button');
-    allPill.className = `server-pill ${state.selectedServer === '' ? 'active' : ''}`;
+    allPill.className = `server-pill ${state.selectedServer === '' && state.selectedGroup === '' ? 'active' : ''}`;
     allPill.innerHTML = `<span>${escapeHtml(window.I18N.t('servers.all'))}</span><span class="mono small muted">${state.servers.length}</span>`;
     allPill.addEventListener('click', () => {
       state.selectedServer = '';
+      state.selectedGroup = '';
       state.page = 0;
       renderServerPills();
       refreshActiveTab();
     });
     host.appendChild(allPill);
 
-    state.servers.forEach((srv) => {
+    // Group filter pills (when at least 1 group is configured)
+    if (names.length > 0) {
+      names.forEach((grp) => {
+        const gp = document.createElement('button');
+        gp.className = `server-pill group-pill ${state.selectedGroup === grp && state.selectedServer === '' ? 'active' : ''}`;
+        gp.innerHTML = `<span>${escapeHtml(grp)}</span><span class="mono small muted">${counts.get(grp)}</span>`;
+        gp.addEventListener('click', () => {
+          state.selectedGroup = (state.selectedGroup === grp && state.selectedServer === '') ? '' : grp;
+          state.selectedServer = '';
+          state.page = 0;
+          renderServerPills();
+          refreshActiveTab();
+        });
+        host.appendChild(gp);
+      });
+      if (ungrouped > 0) {
+        const up = document.createElement('button');
+        up.className = `server-pill group-pill ${state.selectedGroup === '__ungrouped__' && state.selectedServer === '' ? 'active' : ''}`;
+        up.innerHTML = `<span>${escapeHtml(window.I18N.t('groups.ungrouped'))}</span><span class="mono small muted">${ungrouped}</span>`;
+        up.addEventListener('click', () => {
+          state.selectedGroup = (state.selectedGroup === '__ungrouped__' && state.selectedServer === '') ? '' : '__ungrouped__';
+          state.selectedServer = '';
+          state.page = 0;
+          renderServerPills();
+          refreshActiveTab();
+        });
+        host.appendChild(up);
+      }
+      const sep = document.createElement('span');
+      sep.className = 'scope-sep';
+      host.appendChild(sep);
+    }
+
+    const visibleServers = state.selectedGroup
+      ? state.servers.filter((srv) => {
+          const g = (srv.group_name || '').trim();
+          return state.selectedGroup === '__ungrouped__' ? g === '' : g === state.selectedGroup;
+        })
+      : state.servers;
+
+    visibleServers.forEach((srv) => {
       const pill = document.createElement('button');
       pill.className = `server-pill ${state.selectedServer === srv.id ? 'active' : ''}`;
       const dotCls = srv.tailing ? 'tailing' : (srv.last_status || 'idle');
       pill.innerHTML = `<span class="pill-dot ${escapeHtml(dotCls)}"></span><span>${escapeHtml(srv.name)}</span>`;
       pill.addEventListener('click', () => {
-        state.selectedServer = srv.id;
+        state.selectedServer = state.selectedServer === srv.id ? '' : srv.id;
         state.page = 0;
         renderServerPills();
         refreshActiveTab();
       });
       host.appendChild(pill);
     });
+  }
+
+  function renderFleetSection() {
+    const bar = document.getElementById('fleet-group-bar');
+    const cardsHost = document.getElementById('server-cards');
+    if (!bar || !cardsHost) return;
+    const { names, counts, ungrouped } = collectGroupSummary();
+
+    if (state.fleetGroup && state.fleetGroup !== '__ungrouped__' && !counts.has(state.fleetGroup)) {
+      state.fleetGroup = '';
+    }
+    if (state.fleetGroup === '__ungrouped__' && ungrouped === 0) {
+      state.fleetGroup = '';
+    }
+
+    if (names.length === 0) {
+      bar.classList.add('hidden');
+      window.ServersUI.renderServerCards(cardsHost, state.servers, reloadAll, names);
+      return;
+    }
+
+    bar.classList.remove('hidden');
+    bar.innerHTML = '';
+    const pills = document.createElement('div');
+    pills.className = 'fleet-group-pills';
+
+    const mkPill = (label, key, count) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `server-pill ${key ? 'group-pill' : ''} ${state.fleetGroup === key ? 'active' : ''}`;
+      btn.innerHTML = `<span>${escapeHtml(label)}</span><span class="mono small muted">${count}</span>`;
+      btn.addEventListener('click', () => {
+        state.fleetGroup = key;
+        renderFleetSection();
+      });
+      return btn;
+    };
+
+    pills.appendChild(mkPill(window.I18N.t('groups.all'), '', state.servers.length));
+    names.forEach((grp) => pills.appendChild(mkPill(grp, grp, counts.get(grp))));
+    if (ungrouped > 0) pills.appendChild(mkPill(window.I18N.t('groups.ungrouped'), '__ungrouped__', ungrouped));
+    bar.appendChild(pills);
+
+    if (state.fleetGroup) {
+      const actions = document.createElement('div');
+      actions.className = 'fleet-group-actions';
+
+      const bSyncGrp = document.createElement('button');
+      bSyncGrp.type = 'button';
+      bSyncGrp.className = 'btn btn-secondary btn-sm';
+      bSyncGrp.textContent = window.I18N.t('groups.syncGroup');
+      bSyncGrp.addEventListener('click', async () => {
+        bSyncGrp.disabled = true;
+        try {
+          const res = await request(`/api/sync/all?trigger=manual&group=${encodeURIComponent(state.fleetGroup)}`, { method: 'POST' });
+          const runs = res.runs || [];
+          const ins = runs.reduce((a, r) => a + (r.rows_inserted || 0), 0);
+          toast(`分組同步完成（${runs.length} 台）：+${fmtNum(ins)} 筆`, 'ok');
+          await reloadAll();
+        } catch (err) { toast(err.message, 'error'); }
+        finally { bSyncGrp.disabled = false; }
+      });
+
+      const bRename = document.createElement('button');
+      bRename.type = 'button';
+      bRename.className = 'btn btn-ghost btn-sm';
+      bRename.textContent = window.I18N.t('groups.rename');
+      bRename.addEventListener('click', () => {
+        window.ServersUI.openRenameGroupModal(state.fleetGroup, names, (nextName) => {
+          state.fleetGroup = nextName || '';
+          reloadAll();
+        });
+      });
+      actions.append(bSyncGrp, bRename);
+      bar.appendChild(actions);
+    }
+
+    const filtered = state.fleetGroup
+      ? state.servers.filter((srv) => {
+          const g = (srv.group_name || '').trim();
+          return state.fleetGroup === '__ungrouped__' ? g === '' : g === state.fleetGroup;
+        })
+      : state.servers;
+    window.ServersUI.renderServerCards(cardsHost, filtered, reloadAll, names);
   }
 
   // --- Custom Frosted Glass Popovers (Language, Appearance Mode, 6 Bloom Swatches) ---
@@ -627,12 +822,14 @@
     try {
       const res = await request('/api/servers');
       state.servers = res.servers || [];
+      syncGroupDatalist();
       renderServerPills();
+      updateSyncStatusIndicator();
       const emptyHero = document.getElementById('onboarding-banner');
       const showOnboard = state.servers.length === 0 && ['overview', 'attribution', 'requests'].includes(state.tab);
       emptyHero.classList.toggle('hidden', !showOnboard);
       if (state.tab === 'servers') {
-        window.ServersUI.renderServerCards(document.getElementById('server-cards'), state.servers, reloadAll);
+        renderFleetSection();
       }
     } catch (err) {
       toast(err.message, 'error');
@@ -916,11 +1113,12 @@
         document.getElementById('s-geo-endpoint').value = s.geo_endpoint || '';
         document.getElementById('s-ssh-config').value = s.ssh_config_path || '';
         document.getElementById('s-known-hosts').value = s.known_hosts_path || '';
-        document.getElementById('s-retention').value = s.retention_days ?? 90;
+        document.getElementById('s-retention').value = s.retention_days ?? 365;
         document.getElementById('s-sync-focus').checked = s.sync_on_focus !== false;
         document.getElementById('s-auto-sync').checked = Boolean(s.auto_sync_on_start);
         renderGeoStatus(res.geo_status);
       }
+      updateSyncStatusIndicator();
     } catch (err) {
       if (populateForm) toast(err.message, 'error');
     }
@@ -944,6 +1142,7 @@
     }
 
     state.syncingAll = true;
+    updateSyncStatusIndicator();
     const btn = document.getElementById('btn-sync-all');
     const lbl = btn ? btn.querySelector('.btn-label') : null;
     if (btn) btn.disabled = true;
@@ -968,8 +1167,9 @@
       if (trigger === 'manual') toast(err.message, 'error');
     } finally {
       state.syncingAll = false;
+      updateSyncStatusIndicator();
       if (btn) btn.disabled = false;
-      if (lbl) lbl.textContent = window.I18N.t('action.syncAll');
+      if (lbl) lbl.textContent = window.I18N.t('action.syncNow');
     }
   }
 
@@ -1017,18 +1217,16 @@
   }
 
   function connectSSE() {
-    const ind = document.getElementById('sse-indicator');
-    const lbl = document.getElementById('sse-label');
     const es = new EventSource('/api/events/stream');
     let refreshTimer = null;
 
     es.onopen = () => {
-      ind.classList.remove('offline');
-      lbl.textContent = window.I18N.t('status.connected');
+      state.sseConnected = true;
+      updateSyncStatusIndicator();
     };
     es.onerror = () => {
-      ind.classList.add('offline');
-      lbl.textContent = window.I18N.t('status.offline');
+      state.sseConnected = false;
+      updateSyncStatusIndicator();
     };
     es.onmessage = (ev) => {
       try {
@@ -1158,7 +1356,9 @@
         syncLangControls();
         syncAppearanceControls();
         closePopovers();
+        updateSyncStatusIndicator();
         renderServerPills();
+        if (state.tab === 'servers') renderFleetSection();
         if (state.stats) {
           renderOverview(state.stats);
           renderAttribution(state.stats);
@@ -1266,8 +1466,8 @@
     // Servers modals
     document.getElementById('btn-add-server').addEventListener('click', () => window.ServersUI.openServerModal(null, reloadAll));
     document.getElementById('btn-onboard-add').addEventListener('click', () => window.ServersUI.openServerModal(null, reloadAll));
-    document.getElementById('btn-import-ssh').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll));
-    document.getElementById('btn-onboard-ssh-import').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll));
+    document.getElementById('btn-import-ssh').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll, collectGroupSummary().names));
+    document.getElementById('btn-onboard-ssh-import').addEventListener('click', () => window.ServersUI.openSSHImportModal(reloadAll, collectGroupSummary().names));
 
     // Settings
     document.getElementById('settings-form').addEventListener('submit', async (ev) => {
@@ -1288,6 +1488,7 @@
           },
         });
         state.settings = res.settings || state.settings;
+        updateSyncStatusIndicator();
         renderGeoStatus(res.geo_status);
         toast('Settings saved', 'ok');
       } catch (err) {

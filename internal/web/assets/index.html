@@ -36,13 +36,13 @@
 
         <div class="masthead-right">
           <div class="control-capsule">
-            <span class="live-dot-wrap" id="sse-indicator" title="Live event stream">
+            <span class="live-dot-wrap" id="sse-indicator" title="同步狀態">
               <span class="live-dot"></span>
-              <span class="live-label" id="sse-label" data-i18n="status.connected">即時</span>
+              <span class="live-label" id="sse-label" data-i18n="status.autoSync">自動同步</span>
             </span>
             <span class="capsule-sep"></span>
-            <button class="capsule-btn capsule-accent" id="btn-sync-all">
-              <span class="btn-label" data-i18n="action.syncAll">同步全部</span>
+            <button class="capsule-btn capsule-accent" id="btn-sync-all" title="立即透過 SSH 拉取新增日誌與輪轉壓縮檔">
+              <span class="btn-label" data-i18n="action.syncNow">立即同步</span>
             </button>
             <span class="capsule-sep"></span>
 
@@ -468,6 +468,7 @@
             </div>
           </div>
 
+          <div class="fleet-group-bar hidden" id="fleet-group-bar"></div>
           <div class="server-grid" id="server-cards"></div>
 
           <section class="glass-panel">
@@ -543,8 +544,8 @@
                   <input type="text" id="s-known-hosts" placeholder="~/.ssh/known_hosts">
                 </label>
                 <label class="field">
-                  <span data-i18n="settings.retentionDays">日誌保留天數（0 = 永久）</span>
-                  <input type="number" id="s-retention" min="0" max="3650" value="90">
+                  <span data-i18n="settings.retentionDays">本機日誌保留天數（預設 365 天，0 = 永久；僅儲存在本機，不佔用遠端伺服器空間）</span>
+                  <input type="number" id="s-retention" min="0" max="3650" value="365">
                 </label>
                 <label class="checkbox-field">
                   <input type="checkbox" id="s-sync-focus" checked>
@@ -680,8 +681,9 @@
     </div>
   </div>
 
-  <!-- Toast Stack -->
+  <!-- Toast Stack & Shared Group Suggestions -->
   <div class="toast-stack" id="toast-stack"></div>
+  <datalist id="server-groups-list"></datalist>
 
   <script src="/i18n.js" defer></script>
   <script src="/api.js" defer></script>

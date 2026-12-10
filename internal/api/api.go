@@ -54,6 +54,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}", s.handleGetServer)
 	mux.HandleFunc("PUT /api/servers/{id}", s.handleUpdateServer)
 	mux.HandleFunc("DELETE /api/servers/{id}", s.handleDeleteServer)
+	mux.HandleFunc("POST /api/groups/rename", s.handleRenameGroup)
 
 	mux.HandleFunc("POST /api/servers/{id}/sources", s.handleCreateSource)
 	mux.HandleFunc("PUT /api/sources/{id}", s.handleUpdateSource)
@@ -130,7 +131,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	f := parseFilter(r)
+	f := s.parseFilter(r)
 	stats, err := s.store.Stats(f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -140,7 +141,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
-	f := parseFilter(r)
+	f := s.parseFilter(r)
 	res, err := s.store.QueryRequests(f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -150,7 +151,7 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGeo(w http.ResponseWriter, r *http.Request) {
-	f := parseFilter(r)
+	f := s.parseFilter(r)
 	countries, err := s.store.GeoAggregate(f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -173,7 +174,7 @@ func (s *Server) handleGeo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGeoDetail(w http.ResponseWriter, r *http.Request) {
-	f := parseFilter(r)
+	f := s.parseFilter(r)
 	cc := strings.TrimSpace(r.URL.Query().Get("country"))
 	if cc == "" {
 		writeError(w, http.StatusBadRequest, "country query parameter is required")
@@ -338,6 +339,23 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+func (s *Server) handleRenameGroup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := s.store.RenameServerGroup(req.From, req.To)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "from": req.From, "to": strings.TrimSpace(req.To)})
+}
+
 func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 	serverID := r.PathValue("id")
 	if _, err := s.store.GetServer(serverID); err != nil {
@@ -428,10 +446,11 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 	default:
 		trigger = "manual"
 	}
+	group := strings.TrimSpace(r.URL.Query().Get("group"))
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	runs := s.syncer.SyncAll(ctx, trigger)
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "trigger": trigger})
+	runs := s.syncer.SyncGroup(ctx, group, trigger)
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "trigger": trigger, "group": group})
 }
 
 func (s *Server) handleTailStart(w http.ResponseWriter, r *http.Request) {
@@ -777,11 +796,32 @@ func firstOrEmpty(s []string) string {
 	return ""
 }
 
-func parseFilter(r *http.Request) storage.QueryFilter {
+func (s *Server) parseFilter(r *http.Request) storage.QueryFilter {
 	q := r.URL.Query()
 	var f storage.QueryFilter
 
 	f.ServerIDs, f.ExcludeServerIDs = splitFilterValues(q["server"])
+	if len(f.ServerIDs) == 0 {
+		if grp := strings.TrimSpace(q.Get("group")); grp != "" {
+			if servers, err := s.store.ListServers(); err == nil {
+				var matched []string
+				for _, srv := range servers {
+					g := strings.TrimSpace(srv.GroupName)
+					if grp == "__ungrouped__" {
+						if g == "" {
+							matched = append(matched, srv.ID)
+						}
+					} else if strings.EqualFold(g, grp) {
+						matched = append(matched, srv.ID)
+					}
+				}
+				if len(matched) == 0 {
+					matched = []string{"__no_matching_group_server__"}
+				}
+				f.ServerIDs = matched
+			}
+		}
+	}
 	f.SourceIDs, _ = splitFilterValues(q["source"])
 
 	ipPos, ipExcl := splitFilterValues(q["ip"])

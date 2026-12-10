@@ -223,3 +223,94 @@ func TestSmartEmptyRange_StatusErr_And_FocusTrigger(t *testing.T) {
 		t.Fatalf("expected 2 error rows for status=err, got %+v", qr)
 	}
 }
+
+func TestDefault365Retention_AndServerGroupFilteringSyncAndRename(t *testing.T) {
+	h, st, dir := setupTestAPI(t)
+
+	// 1. Default local retention must be 365 days
+	recSet := httptest.NewRecorder()
+	h.ServeHTTP(recSet, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var setResp struct {
+		Settings storage.AppSettings `json:"settings"`
+	}
+	if err := json.Unmarshal(recSet.Body.Bytes(), &setResp); err != nil {
+		t.Fatal(err)
+	}
+	if setResp.Settings.RetentionDays != 365 {
+		t.Fatalf("expected default RetentionDays=365, got %d", setResp.Settings.RetentionDays)
+	}
+
+	// 2. Create servers in distinct groups + one ungrouped
+	logProd := filepath.Join(dir, "prod.log")
+	logEdge := filepath.Join(dir, "edge.log")
+	logFree := filepath.Join(dir, "free.log")
+	_ = os.WriteFile(logProd, []byte(
+		`blog.hoshi.moe 203.0.113.1 - - [10/Dec/2026:05:10:00 +0000] "GET /prod HTTP/2.0" 200 100 "-" "Mozilla/5.0"`+"\n"+
+			`blog.hoshi.moe 203.0.113.2 - - [10/Dec/2026:05:11:00 +0000] "GET /prod2 HTTP/2.0" 200 100 "-" "Mozilla/5.0"`+"\n",
+	), 0644)
+	_ = os.WriteFile(logEdge, []byte(
+		`edge.hoshi.moe 203.0.113.3 - - [10/Dec/2026:05:12:00 +0000] "GET /edge HTTP/2.0" 200 100 "-" "curl/8.7.1"`+"\n",
+	), 0644)
+	_ = os.WriteFile(logFree, []byte(
+		`lab.hoshi.moe 203.0.113.4 - - [10/Dec/2026:05:13:00 +0000] "GET /free HTTP/2.0" 200 100 "-" "curl/8.7.1"`+"\n",
+	), 0644)
+
+	_, _ = st.CreateServer(storage.Server{Name: "m5-blog", GroupName: "production", Transport: storage.TransportLocal, Enabled: true, Sources: []storage.LogSource{{Name: "p", Path: logProd, Enabled: true}}})
+	_, _ = st.CreateServer(storage.Server{Name: "m1-edge", GroupName: "edge", Transport: storage.TransportLocal, Enabled: true, Sources: []storage.LogSource{{Name: "e", Path: logEdge, Enabled: true}}})
+	_, _ = st.CreateServer(storage.Server{Name: "lab-box", GroupName: "", Transport: storage.TransportLocal, Enabled: true, Sources: []storage.LogSource{{Name: "f", Path: logFree, Enabled: true}}})
+
+	// Sync ONLY production group first
+	recSyncGrp := httptest.NewRecorder()
+	h.ServeHTTP(recSyncGrp, httptest.NewRequest(http.MethodPost, "/api/sync/all?group=production", nil))
+	if recSyncGrp.Code != http.StatusOK {
+		t.Fatalf("sync group = %d: %s", recSyncGrp.Code, recSyncGrp.Body.String())
+	}
+	var syncRes struct {
+		Runs []storage.SyncRun `json:"runs"`
+	}
+	_ = json.Unmarshal(recSyncGrp.Body.Bytes(), &syncRes)
+	if len(syncRes.Runs) != 1 || syncRes.Runs[0].RowsInserted != 2 {
+		t.Fatalf("expected 1 run with 2 rows for group=production, got %+v", syncRes.Runs)
+	}
+
+	// Sync remaining servers
+	recAll := httptest.NewRecorder()
+	h.ServeHTTP(recAll, httptest.NewRequest(http.MethodPost, "/api/sync/all", nil))
+	if recAll.Code != http.StatusOK {
+		t.Fatalf("sync all = %d", recAll.Code)
+	}
+
+	// Filter stats by group=edge and group=__ungrouped__
+	for _, tc := range []struct {
+		query string
+		want  int64
+	}{
+		{"/api/stats?range=all&group=production", 2},
+		{"/api/stats?range=all&group=edge", 1},
+		{"/api/stats?range=all&group=__ungrouped__", 1},
+		{"/api/stats?range=all&group=nonexistent", 0},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.query, nil))
+		var stats storage.StatsResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &stats)
+		if stats.TotalRequests != tc.want {
+			t.Fatalf("%s: got %d requests, want %d", tc.query, stats.TotalRequests, tc.want)
+		}
+	}
+
+	// Rename group "edge" -> "production" (merges both into production => 3 rows!)
+	renBody, _ := json.Marshal(map[string]string{"from": "edge", "to": "production"})
+	recRen := httptest.NewRecorder()
+	h.ServeHTTP(recRen, httptest.NewRequest(http.MethodPost, "/api/groups/rename", bytes.NewReader(renBody)))
+	if recRen.Code != http.StatusOK {
+		t.Fatalf("rename group = %d: %s", recRen.Code, recRen.Body.String())
+	}
+	recMerged := httptest.NewRecorder()
+	h.ServeHTTP(recMerged, httptest.NewRequest(http.MethodGet, "/api/stats?range=all&group=production", nil))
+	var mergedStats storage.StatsResult
+	_ = json.Unmarshal(recMerged.Body.Bytes(), &mergedStats)
+	if mergedStats.TotalRequests != 3 {
+		t.Fatalf("expected 3 rows in merged group=production, got %d", mergedStats.TotalRequests)
+	}
+}

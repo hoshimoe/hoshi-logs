@@ -35,12 +35,144 @@
     });
   }
 
-  function renderServerCards(host, servers, onChanged) {
+  function collectGroupNames(servers) {
+    const seen = new Set();
+    (servers || []).forEach((s) => {
+      const g = (s.group_name || '').trim();
+      if (g) seen.add(g);
+    });
+    return Array.from(seen).sort((a, b) => a.localeCompare(b));
+  }
+
+  function appendGroupChips(container, groups, inputEl) {
+    if (!groups || groups.length === 0) return;
+    const row = document.createElement('div');
+    row.className = 'group-chip-row';
+    groups.forEach((g) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-action';
+      btn.textContent = g;
+      btn.addEventListener('click', () => {
+        inputEl.value = g;
+        inputEl.focus();
+      });
+      row.appendChild(btn);
+    });
+    container.appendChild(row);
+  }
+
+  function openQuickGroupModal(srv, allGroups, onChanged) {
+    const body = document.createElement('div');
+    body.className = 'form-stack';
+    body.innerHTML = `
+      <label class="field">
+        <span>主機分組名稱（留空代表取消分組）</span>
+        <input type="text" id="qg-input" list="server-groups-list" value="${escapeHtml(srv.group_name || '')}" placeholder="production / edge / personal">
+      </label>`;
+    const input = body.querySelector('#qg-input');
+    appendGroupChips(body, allGroups, input);
+
+    const foot = document.createElement('div');
+    foot.className = 'form-actions';
+    const bCancel = document.createElement('button');
+    bCancel.type = 'button';
+    bCancel.className = 'btn btn-ghost btn-sm';
+    bCancel.textContent = window.I18N.t('action.cancel');
+    bCancel.addEventListener('click', closeModal);
+
+    const bClear = document.createElement('button');
+    bClear.type = 'button';
+    bClear.className = 'btn btn-secondary btn-sm';
+    bClear.textContent = '清除分組';
+    bClear.addEventListener('click', async () => {
+      try {
+        await request(`/api/servers/${encodeURIComponent(srv.id)}`, {
+          method: 'PUT',
+          body: Object.assign({}, srv, { group_name: '' }),
+        });
+        toast(`${srv.name}: 已移出分組`, 'ok');
+        closeModal();
+        onChanged();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+
+    const bSave = document.createElement('button');
+    bSave.type = 'button';
+    bSave.className = 'btn btn-primary btn-sm';
+    bSave.textContent = window.I18N.t('action.save');
+    const doSave = async () => {
+      const nextGroup = input.value.trim();
+      try {
+        await request(`/api/servers/${encodeURIComponent(srv.id)}`, {
+          method: 'PUT',
+          body: Object.assign({}, srv, { group_name: nextGroup }),
+        });
+        toast(`${srv.name}: 分組已更新為 ${nextGroup || '未分組'}`, 'ok');
+        closeModal();
+        onChanged();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    bSave.addEventListener('click', doSave);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); doSave(); }
+    });
+
+    foot.append(bCancel, bClear, bSave);
+    openModal({ title: `設定分組 — ${srv.name}`, bodyEl: body, footerEl: foot });
+    setTimeout(() => { input.focus(); input.select(); }, 20);
+  }
+
+  function openRenameGroupModal(fromGroup, allGroups, onChanged) {
+    const isUngrouped = fromGroup === '__ungrouped__';
+    const body = document.createElement('div');
+    body.className = 'form-stack';
+    body.innerHTML = `
+      <label class="field">
+        <span>${isUngrouped ? '將所有未分組主機移入分組' : `將分組「${escapeHtml(fromGroup)}」重新命名或合併為（留空代表取消分組）`}</span>
+        <input type="text" id="rg-input" list="server-groups-list" value="${isUngrouped ? '' : escapeHtml(fromGroup)}" placeholder="production / edge / personal">
+      </label>`;
+    const input = body.querySelector('#rg-input');
+    appendGroupChips(body, (allGroups || []).filter((g) => g !== fromGroup), input);
+
+    const foot = document.createElement('div');
+    foot.className = 'form-actions';
+    const bCancel = document.createElement('button');
+    bCancel.type = 'button';
+    bCancel.className = 'btn btn-ghost btn-sm';
+    bCancel.textContent = window.I18N.t('action.cancel');
+    bCancel.addEventListener('click', closeModal);
+
+    const bSave = document.createElement('button');
+    bSave.type = 'button';
+    bSave.className = 'btn btn-primary btn-sm';
+    bSave.textContent = window.I18N.t('action.apply');
+    const doSave = async () => {
+      const to = input.value.trim();
+      try {
+        const res = await request('/api/groups/rename', { method: 'POST', body: { from: fromGroup, to } });
+        toast(`已更新 ${res.updated || 0} 台主機分組`, 'ok');
+        closeModal();
+        onChanged(to);
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    bSave.addEventListener('click', doSave);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); doSave(); }
+    });
+
+    foot.append(bCancel, bSave);
+    openModal({ title: window.I18N.t('groups.rename'), bodyEl: body, footerEl: foot });
+    setTimeout(() => { input.focus(); input.select(); }, 20);
+  }
+
+  function renderServerCards(host, servers, onChanged, allGroups = []) {
     host.innerHTML = '';
     if (!servers || servers.length === 0) {
       host.innerHTML = `<div class="glass-panel muted small">${escapeHtml(window.I18N.t('empty.noData'))}</div>`;
       return;
     }
+    const groups = allGroups.length > 0 ? allGroups : collectGroupNames(servers);
 
     servers.forEach((srv) => {
       const card = document.createElement('div');
@@ -96,7 +228,7 @@
               <span>${escapeHtml(srv.name)}</span>
               ${statusBadge(srv.last_status, srv.tailing)}
               ${modeBadges}
-              ${srv.group_name ? `<span class="badge badge-subtle">${escapeHtml(srv.group_name)}</span>` : ''}
+              <button type="button" class="group-badge-btn ${srv.group_name ? '' : 'empty-group'} btn-quick-group" title="設定或變更分組">${srv.group_name ? escapeHtml(srv.group_name) : escapeHtml(window.I18N.t('groups.setGroup'))}</button>
             </div>
             <div class="server-meta">${escapeHtml(targetDesc)} · ${fmtNum(srv.request_count)} reqs · last sync ${escapeHtml(fmtRelative(srv.last_sync_at))}</div>
           </div>
@@ -111,6 +243,9 @@
           <button class="btn btn-ghost btn-sm btn-edit">${escapeHtml(window.I18N.t('servers.edit'))}</button>
           <button class="btn btn-danger btn-sm btn-delete">${escapeHtml(window.I18N.t('servers.delete'))}</button>
         </div>`;
+
+      const quickGroupBtn = card.querySelector('.btn-quick-group');
+      if (quickGroupBtn) quickGroupBtn.addEventListener('click', () => openQuickGroupModal(srv, groups, onChanged));
 
       const errTrust = card.querySelector('.btn-err-trust');
       if (errTrust) errTrust.addEventListener('click', () => runConnectionTest(srv, onChanged));
@@ -364,7 +499,7 @@
     body.innerHTML = `
       <div class="grid-2-tight">
         <label class="field"><span>Server Name *</span><input type="text" id="ms-name" value="${escapeHtml(srv.name)}" placeholder="tokyo-edge-01"></label>
-        <label class="field"><span>Group / Tag</span><input type="text" id="ms-group" value="${escapeHtml(srv.group_name)}" placeholder="production"></label>
+        <label class="field"><span>Group / 分組（選填）</span><input type="text" id="ms-group" list="server-groups-list" value="${escapeHtml(srv.group_name)}" placeholder="production / edge / personal"></label>
       </div>
       <div class="grid-2-tight">
         <label class="field">
@@ -732,7 +867,7 @@
     openModal({ title: `${existing ? 'Edit' : 'Add'} Log Source — ${srv.name}`, bodyEl: body, footerEl: foot });
   }
 
-  async function openSSHImportModal(onImported) {
+  async function openSSHImportModal(onImported, allGroups = []) {
     try {
       const res = await request('/api/ssh/hosts');
       const hosts = res.hosts || [];
@@ -746,6 +881,10 @@
         const cfgBlock = document.createElement('div');
         cfgBlock.className = 'form-stack';
         cfgBlock.innerHTML = `
+          <label class="field">
+            <span>匯入至主機分組（選填，將套用至所選主機）</span>
+            <input type="text" id="imp-group" list="server-groups-list" placeholder="production / personal / edge">
+          </label>
           <label class="field">
             <span>預設日誌路徑（支援多路徑，每行一個檔案或目錄，例如按站點分檔的目錄）</span>
             <textarea id="imp-log-paths" rows="2">/var/log/nginx</textarea>
@@ -764,6 +903,7 @@
             <label class="checkbox-field"><input type="checkbox" id="imp-sudo"><span>啟用 <code>sudo -n</code>（適用 root:adm 權限目錄）</span></label>
           </div>`;
         body.appendChild(cfgBlock);
+        appendGroupChips(cfgBlock, allGroups, cfgBlock.querySelector('#imp-group'));
 
         const list = document.createElement('div');
         list.className = 'browser-list';
@@ -799,6 +939,7 @@
             toast('Select at least one host', 'error');
             return;
           }
+          const groupName = body.querySelector('#imp-group').value.trim();
           const logPaths = parseMultiPaths(body.querySelector('#imp-log-paths').value);
           const glob = body.querySelector('#imp-glob').value.trim();
           const recursive = body.querySelector('#imp-recursive').checked;
@@ -809,6 +950,7 @@
             try {
               const payload = {
                 name: h.alias,
+                group_name: groupName,
                 transport: 'ssh',
                 ssh_alias: h.alias,
                 host: h.hostname,
@@ -871,5 +1013,6 @@
     renderSyncRuns,
     openServerModal,
     openSSHImportModal,
+    openRenameGroupModal,
   };
 })();

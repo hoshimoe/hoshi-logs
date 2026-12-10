@@ -80,7 +80,8 @@ func runServe(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:26830", "local HTTP listen address")
 	dbPath := fs.String("db", defaultDBPath(), "path to SQLite database file")
-	openBrowser := fs.Bool("open", false, "open dashboard in default browser on launch")
+	openBrowser := fs.Bool("open", true, "open dashboard in default browser on launch")
+	noOpen := fs.Bool("no-open", false, "do not automatically open browser on launch")
 	noPoll := fs.Bool("no-poll", false, "disable background periodic polling & auto-tail")
 	_ = fs.Parse(args)
 
@@ -146,7 +147,7 @@ func runServe(args []string) {
 	}()
 
 	log.Printf("hoshi-logs %s listening at %s (db: %s)", version, url, *dbPath)
-	if *openBrowser {
+	if *openBrowser && !*noOpen {
 		go launchBrowser(url)
 	}
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {

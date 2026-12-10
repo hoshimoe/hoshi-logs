@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hoshimoe/hoshi-logs/internal/geo"
@@ -139,7 +140,7 @@ type AppSettings struct {
 // DefaultSettings returns sensible local-first defaults.
 func DefaultSettings() AppSettings {
 	return AppSettings{
-		RetentionDays:   90,
+		RetentionDays:   365,
 		GeoMode:         geo.ModeHybrid,
 		GeoEndpoint:     geo.DefaultOnlineEndpoint,
 		DefaultPollSec:  0, // manual-first for local tool; user can enable periodic polling per server
@@ -468,6 +469,26 @@ func (s *Store) UpdateServer(srv Server) (Server, error) {
 		return Server{}, ErrNotFound
 	}
 	return s.GetServer(srv.ID)
+}
+
+// RenameServerGroup renames or merges all servers belonging to `from` into `to`.
+// Passing from="__ungrouped__" or "" updates currently ungrouped servers.
+func (s *Store) RenameServerGroup(from, to string) (int64, error) {
+	from = strings.TrimSpace(from)
+	to = strings.TrimSpace(to)
+	now := time.Now().UTC().Unix()
+	var res sql.Result
+	var err error
+	if from == "" || from == "__ungrouped__" {
+		res, err = s.db.Exec(`UPDATE servers SET group_name = ?, updated_at = ? WHERE TRIM(group_name) = ''`, to, now)
+	} else {
+		res, err = s.db.Exec(`UPDATE servers SET group_name = ?, updated_at = ? WHERE LOWER(TRIM(group_name)) = LOWER(?)`, to, now, from)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func (s *Store) UpdateServerStatus(id, status, lastErr string, syncTime int64) error {

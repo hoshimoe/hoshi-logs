@@ -293,7 +293,10 @@ html, body {
 }
 .capsule-sep { width: 1px; height: 14px; background: var(--line); margin: 0 4px; }
 .live-dot-wrap { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 12px; color: var(--ink-2); }
-.live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px rgb(var(--ok-rgb) / 0.7); }
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px rgb(var(--ok-rgb) / 0.55); }
+.live-dot-wrap.streaming .live-dot { background: var(--ok); box-shadow: 0 0 10px rgb(var(--ok-rgb) / 0.9); }
+.live-dot-wrap.syncing .live-dot { background: var(--gold); box-shadow: 0 0 8px rgb(var(--gold-rgb) / 0.8); }
+.live-dot-wrap.manual .live-dot { background: var(--ink-3); box-shadow: none; }
 .live-dot-wrap.offline .live-dot { background: var(--seal); box-shadow: none; }
 
 .capsule-btn {
@@ -442,6 +445,30 @@ html, body {
   border-color: rgb(var(--accent-rgb) / 0.42);
   color: var(--ink);
 }
+.server-pill.group-pill { border-style: dashed; }
+.server-pill.group-pill.active {
+  border-style: solid;
+  background: rgb(var(--gold-rgb) / 0.16);
+  border-color: rgb(var(--gold-rgb) / 0.5);
+}
+.scope-sep { width: 1px; height: 18px; background: var(--line-strong); margin: 0 2px; }
+.fleet-group-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.fleet-group-pills { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.fleet-group-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.group-badge-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  border: 1px solid rgb(var(--gold-rgb) / 0.38); background: rgb(var(--gold-rgb) / 0.11);
+  color: var(--gold); cursor: pointer; font-family: inherit; transition: all 0.15s;
+}
+.group-badge-btn:hover { background: rgb(var(--gold-rgb) / 0.22); }
+.group-badge-btn.empty-group {
+  border: 1px dashed var(--line-strong); background: transparent; color: var(--ink-3);
+}
+.group-badge-btn.empty-group:hover { color: var(--ink); border-color: var(--accent); }
+.group-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .server-pill .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
 .server-pill .pill-dot.ok { background: var(--ok); }
 .server-pill .pill-dot.tailing, .server-pill .pill-dot.syncing { background: var(--gold); }

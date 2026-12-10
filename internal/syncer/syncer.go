@@ -145,17 +145,34 @@ func (m *Manager) DialOptions(serverID string, override *sshconn.Credentials) ss
 
 // SyncAll runs incremental sync concurrently across all enabled servers.
 func (m *Manager) SyncAll(ctx context.Context, trigger string) []storage.SyncRun {
+	return m.SyncGroup(ctx, "", trigger)
+}
+
+// SyncGroup runs incremental sync concurrently across enabled servers matching group.
+// Empty group syncs all enabled servers; "__ungrouped__" syncs ungrouped enabled servers.
+func (m *Manager) SyncGroup(ctx context.Context, group, trigger string) []storage.SyncRun {
 	servers, err := m.store.ListServers()
 	if err != nil {
 		log.Printf("syncer: list servers: %v", err)
 		return nil
 	}
+	group = strings.TrimSpace(group)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var results []storage.SyncRun
 	for _, srv := range servers {
 		if !srv.Enabled {
 			continue
+		}
+		if group != "" {
+			g := strings.TrimSpace(srv.GroupName)
+			if group == "__ungrouped__" {
+				if g != "" {
+					continue
+				}
+			} else if !strings.EqualFold(g, group) {
+				continue
+			}
 		}
 		wg.Add(1)
 		go func(s storage.Server) {

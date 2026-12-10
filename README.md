@@ -17,8 +17,8 @@ Run one single static binary on your own machine (`127.0.0.1:26830`) and pull, l
 - **Native `~/.ssh/config` & SSH Agent Integration**:
   - One-click import of hosts from your local `~/.ssh/config` (including `Include`, wildcards, `IdentityFile`, and multi-hop `ProxyJump` bastions).
   - Uses your OS SSH Agent (`\\.\pipe\openssh-ssh-agent` on Windows, `$SSH_AUTH_SOCK` on macOS/Linux) and safe TOFU host-key fingerprint pinning — credentials are never stored in plaintext in SQLite.
-- **Multi-Server Native**:
-  - View combined traffic across all servers or switch to any individual server with one click.
+- **Multi-Server & Group Native**:
+  - Organize servers into custom **Groups** (via batch `~/.ssh/config` import, quick card tagger, or group rename/merge), filter the entire observatory, 3D globe, attribution, and ledger by group or individual server, and trigger group-level incremental syncs.
   - All timestamps are normalized to **UTC Unix epoch integers**, keeping cross-timezone server graphs and filters exact.
   - Deterministic deduplication prevents duplicate rows on reconnects or rotation boundaries.
 - **True Request Attribution**:
@@ -61,10 +61,12 @@ CGO_ENABLED=0 go build -trimpath -o hoshi-logs ./cmd/hoshi-logs
 ### Run the Local Dashboard
 
 ```sh
-./hoshi-logs --open
+./hoshi-logs            # starts at http://127.0.0.1:26830 and opens your browser automatically
+./hoshi-logs --no-open  # headless / no browser auto-open
+hoshi dev -open         # live development mode via hoshi-build
 ```
 
-By default, `hoshi-logs` binds strictly to `127.0.0.1:26830` and stores its SQLite database in your user config directory (`--db` overrides the path).
+By default, `hoshi-logs` binds strictly to `127.0.0.1:26830`, retains logs locally for **365 days** (`0` = forever; stored only in your local SQLite DB with zero server disk usage), and opens the dashboard automatically.
 
 1. Open the **Servers** tab and click **Import from `~/.ssh/config`** (or **Add Server**).
 2. Click **Test SSH** — on first connection to a new host, inspect and pin its SHA-256 host key fingerprint (TOFU), and pick any auto-discovered web log paths (or click **Browse...** to browse remote directories).
