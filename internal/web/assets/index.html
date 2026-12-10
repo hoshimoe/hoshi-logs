@@ -4,6 +4,23 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hoshi Logs — Celestial Multi-Server Access Observatory</title>
+  <meta name="description" content="Local-first, zero-server-install multi-server web access log &amp; request attribution observatory over SSH with an interactive 3D origin globe, AI/bot classification, and offline GeoIP.">
+  <meta name="keywords" content="hoshi-logs, ssh log analyzer, nginx access log, apache log, caddy log, web analytics, request attribution, ai crawler detection, 3d globe, geoip, mmdb, local-first, self-hosted">
+  <meta name="application-name" content="Hoshi Logs">
+  <meta name="author" content="Hoshimoe">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f4ee">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080b12">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Hoshi Logs">
+  <meta property="og:title" content="Hoshi Logs — Celestial Multi-Server Access Observatory">
+  <meta property="og:description" content="Pull, live-tail, and attribute Nginx, Apache, and Caddy access logs across any number of remote servers over SSH — zero server installation, single static Go binary, interactive 3D globe.">
+  <meta property="og:image" content="/favicon.svg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Hoshi Logs — Celestial Multi-Server Access Observatory">
+  <meta name="twitter:description" content="Local-first multi-server web access log &amp; request attribution over SSH with an interactive 3D origin globe.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="manifest" href="/site.webmanifest">
   <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -20,17 +37,38 @@
     <header class="masthead">
       <div class="masthead-inner">
         <div class="masthead-left">
-          <a href="#observatory" class="brand" id="brand-home">
+          <a href="#observatory" class="brand" id="brand-home" aria-label="Hoshi Logs Home">
+            <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <circle cx="16" cy="16" r="11.2" stroke="var(--accent)" stroke-opacity="0.78" stroke-width="1.4"/>
+              <ellipse cx="16" cy="16" rx="14.5" ry="5.2" transform="rotate(-26 16 16)" stroke="var(--gold)" stroke-width="1.35"/>
+              <path d="M16 8.8 C16.6 13.4 18.6 15.4 23.2 16 C18.6 16.6 16.6 18.6 16 23.2 C15.4 18.6 13.4 16.6 8.8 16 C13.4 15.4 15.4 13.4 16 8.8 Z" fill="var(--gold)"/>
+              <circle cx="28.4" cy="10.4" r="1.7" fill="var(--accent)"/>
+            </svg>
             <span class="brand-wordmark">Hoshi Logs</span>
             <span class="brand-star" aria-hidden="true">✦</span>
             <span class="brand-ver mono" id="app-version">dev</span>
           </a>
           <nav class="nav-links" role="tablist">
-            <button class="nav-link active" data-tab="overview" data-i18n="nav.overview">觀測台</button>
-            <button class="nav-link" data-tab="attribution" data-i18n="nav.attribution">歸因剖析</button>
-            <button class="nav-link" data-tab="requests" data-i18n="nav.requests">請求明細</button>
-            <button class="nav-link" data-tab="servers" data-i18n="nav.servers">遠端主機</button>
-            <button class="nav-link" data-tab="settings" data-i18n="nav.settings">設定</button>
+            <button class="nav-link active" data-tab="overview">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18"/><path d="M12 3a13.5 13.5 0 0 0 0 18"/></svg>
+              <span data-i18n="nav.overview">觀測台</span>
+            </button>
+            <button class="nav-link" data-tab="attribution">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12l5.5-5.5"/></svg>
+              <span data-i18n="nav.attribution">歸因剖析</span>
+            </button>
+            <button class="nav-link" data-tab="requests">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h11"/><circle cx="18.5" cy="18" r="1.5"/></svg>
+              <span data-i18n="nav.requests">請求明細</span>
+            </button>
+            <button class="nav-link" data-tab="servers">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="0.8" fill="currentColor"/><circle cx="7" cy="17" r="0.8" fill="currentColor"/></svg>
+              <span data-i18n="nav.servers">遠端主機</span>
+            </button>
+            <button class="nav-link" data-tab="settings">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--surface-solid)"/><circle cx="15" cy="12" r="2" fill="var(--surface-solid)"/><circle cx="10" cy="18" r="2" fill="var(--surface-solid)"/></svg>
+              <span data-i18n="nav.settings">設定</span>
+            </button>
           </nav>
         </div>
 
@@ -42,6 +80,7 @@
             </span>
             <span class="capsule-sep"></span>
             <button class="capsule-btn capsule-accent" id="btn-sync-all" title="立即透過 SSH 拉取新增日誌與輪轉壓縮檔">
+              <svg class="btn-icon sync-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.3"/><path d="M3 12a9 9 0 0 1 15.4-6.3"/><polyline points="17 3 19 6 15.5 7"/><polyline points="7 21 5 18 8.5 17"/></svg>
               <span class="btn-label" data-i18n="action.syncNow">立即同步</span>
             </button>
             <span class="capsule-sep"></span>
@@ -63,6 +102,7 @@
             <!-- Custom Frosted Glass Language Popover -->
             <div class="popover-host" id="lang-popover">
               <button type="button" class="capsule-btn popover-trigger" id="btn-lang-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Language">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13 13 0 0 1 0 18"/><path d="M12 3a13 13 0 0 0 0 18"/></svg>
                 <span id="lang-trigger-label">繁中</span>
                 <svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
@@ -116,7 +156,9 @@
               </div>
             </div>
             <span class="capsule-sep"></span>
-            <button type="button" class="capsule-btn icon-only" id="btn-shortcuts" title="Keyboard shortcuts (?)">?</button>
+            <button type="button" class="capsule-btn icon-only" id="btn-shortcuts" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 10h.01M8 14h8"/></svg>
+            </button>
           </div>
         </div>
       </div>
@@ -128,7 +170,8 @@
         <div class="server-pills" id="server-pills"></div>
         <div class="scope-right">
           <div class="quick-search-wrap">
-            <input type="text" id="quick-search" class="quick-search-input" placeholder="搜尋路徑、IP、UA..." aria-label="Quick search">
+            <svg class="quick-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="16.65" y1="16.65" x2="21" y2="21"/></svg>
+            <input type="text" id="quick-search" class="quick-search-input" data-i18n-placeholder="search.placeholder" placeholder="搜尋路徑、IP、UA..." aria-label="Quick search">
             <kbd class="kbd-hint">/</kbd>
             <button class="quick-search-clear hidden" id="btn-quick-search-clear" aria-label="Clear search">&times;</button>
           </div>
@@ -140,8 +183,14 @@
             <button class="range-btn" data-range="30d">30d</button>
             <button class="range-btn" data-range="all" data-i18n="range.all">全部</button>
           </div>
-          <button class="pill-action" id="btn-toggle-filters" data-i18n="action.filters">篩選</button>
-          <button class="pill-action" id="btn-refresh" title="Refresh (R)">↻</button>
+          <button class="pill-action" id="btn-toggle-filters">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="3 5 21 5 14 13.5 14 19 10 21 10 13.5 3 5"/></svg>
+            <span data-i18n="action.filters">篩選</span>
+            <span class="filter-count-badge hidden" id="filter-count-badge">0</span>
+          </button>
+          <button class="pill-action icon-pill" id="btn-refresh" title="Refresh (R)" aria-label="Refresh">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
         </div>
       </section>
 
@@ -222,12 +271,29 @@
 
       <!-- Onboarding hero when fleet is empty -->
       <section class="glass-panel empty-hero hidden" id="onboarding-banner">
+        <svg class="onboard-illust" viewBox="0 0 160 88" fill="none" aria-hidden="true">
+          <circle cx="80" cy="44" r="34" stroke="var(--accent)" stroke-opacity="0.32" stroke-width="1.2" stroke-dasharray="3 5"/>
+          <circle cx="80" cy="44" r="22" stroke="var(--accent)" stroke-opacity="0.65" stroke-width="1.4"/>
+          <ellipse cx="80" cy="44" rx="46" ry="14" transform="rotate(-18 80 44)" stroke="var(--gold)" stroke-opacity="0.72" stroke-width="1.4"/>
+          <path d="M80 30c1 7.6 5.4 12 13 13-7.6 1-12 5.4-13 13-1-7.6-5.4-12-13-13 7.6-1 12-5.4 13-13Z" fill="var(--gold)"/>
+          <circle cx="28" cy="30" r="3" fill="var(--accent)" fill-opacity="0.75"/>
+          <circle cx="132" cy="58" r="3.5" fill="var(--ok)" fill-opacity="0.85"/>
+          <circle cx="122" cy="24" r="2.2" fill="var(--gold)" fill-opacity="0.85"/>
+          <path d="M28 30 Q54 14 80 44" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="2 3"/>
+          <path d="M80 44 Q108 66 132 58" stroke="var(--ok)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="2 3"/>
+        </svg>
         <div class="editorial-kicker">SSH ZERO-INSTALL OBSERVATORY</div>
         <h2 data-i18n="onboarding.title">透過 SSH 連線第一台伺服器</h2>
         <p data-i18n="onboarding.desc">伺服器端無需安裝任何程式。直接從本機 ~/.ssh/config 匯入主機，或新增任意 SSH／本機日誌來源，即可於 3D 星圖地球儀上即時洞察多伺服器流量與請求歸因。</p>
         <div class="hero-actions">
-          <button class="btn btn-primary" id="btn-onboard-ssh-import" data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</button>
-          <button class="btn btn-secondary" id="btn-onboard-add" data-i18n="servers.add">新增伺服器</button>
+          <button class="btn btn-primary" id="btn-onboard-ssh-import">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="5 8 9 12 5 16"/><line x1="11.5" y1="16" x2="19" y2="16"/></svg>
+            <span data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</span>
+          </button>
+          <button class="btn btn-secondary" id="btn-onboard-add">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span data-i18n="servers.add">新增伺服器</span>
+          </button>
         </div>
       </section>
 
@@ -251,7 +317,7 @@
                 <div class="globe-corner-br">
                   <button class="pill-glass pill-expand" id="btn-expand-globe">
                     <span data-i18n="globe.expand">展開 3D 地球儀</span>
-                    <span aria-hidden="true">⤢</span>
+                    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                   </button>
                 </div>
               </div>
@@ -463,8 +529,14 @@
               <p class="muted small" data-i18n="servers.subtitle">透過 SSH（SFTP 或 Exec/sudo）零安裝取得遠端伺服器日誌，或新增本機日誌檔。</p>
             </div>
             <div class="toolbar-actions">
-              <button class="btn btn-secondary" id="btn-import-ssh" data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</button>
-              <button class="btn btn-primary" id="btn-add-server" data-i18n="servers.add">新增伺服器</button>
+              <button class="btn btn-secondary" id="btn-import-ssh">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="5 8 9 12 5 16"/><line x1="11.5" y1="16" x2="19" y2="16"/></svg>
+                <span data-i18n="servers.importSSH">從 ~/.ssh/config 匯入</span>
+              </button>
+              <button class="btn btn-primary" id="btn-add-server">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span data-i18n="servers.add">新增伺服器</span>
+              </button>
             </div>
           </div>
 
@@ -686,6 +758,7 @@
   <datalist id="server-groups-list"></datalist>
 
   <script src="/i18n.js" defer></script>
+  <script src="/icons.js" defer></script>
   <script src="/api.js" defer></script>
   <script src="/world-geo.js" defer></script>
   <script src="/globe.js" defer></script>

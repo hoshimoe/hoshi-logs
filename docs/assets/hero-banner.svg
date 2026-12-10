@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1280" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="55%" stop-color="#080b12"/>
+      <stop offset="100%" stop-color="#0d1222"/>
+    </linearGradient>
+    <radialGradient id="bloomIndigo" cx="18%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#4d68e0" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#4860d4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bloomGold" cx="84%" cy="76%" r="50%">
+      <stop offset="0%" stop-color="#e8c07c" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#ba8440" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bloomViolet" cx="72%" cy="18%" r="42%">
+      <stop offset="0%" stop-color="#8b6be0" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#7e54ba" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="globeSphere" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#26386e" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#111a33" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#070a14" stop-opacity="0.98"/>
+    </radialGradient>
+    <radialGradient id="globeHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="68%" stop-color="#7c9bff" stop-opacity="0"/>
+      <stop offset="88%" stop-color="#8aa8ff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#e8c07c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldLine" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f9e6bf"/>
+      <stop offset="50%" stop-color="#e8c07c"/>
+      <stop offset="100%" stop-color="#b98642"/>
+    </linearGradient>
+    <linearGradient id="arc1" x1="840" y1="210" x2="1065" y2="245" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b0c4ff" stop-opacity="0.15"/>
+      <stop offset="50%" stop-color="#e8c07c" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#fff4da" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="arc2" x1="815" y1="305" x2="1030" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c29cf7" stop-opacity="0.15"/>
+      <stop offset="55%" stop-color="#c29cf7" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#b0c4ff" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="pillFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.085"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.03"/>
+    </linearGradient>
+    <clipPath id="globeClip">
+      <circle cx="945" cy="272" r="176"/>
+    </clipPath>
+  </defs>
+
+  <!-- Canvas Backdrop -->
+  <rect width="1280" height="540" rx="24" fill="url(#sky)"/>
+  <rect width="1280" height="540" rx="24" fill="url(#bloomIndigo)"/>
+  <rect width="1280" height="540" rx="24" fill="url(#bloomGold)"/>
+  <rect width="1280" height="540" rx="24" fill="url(#bloomViolet)"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="538.5" rx="23.25" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+
+  <!-- Subtle Astrolabe Corner Arc (Top-Left) -->
+  <g opacity="0.22" stroke="#b0c4ff" stroke-width="1">
+    <circle cx="24" cy="18" r="195" stroke-dasharray="3 7"/>
+    <circle cx="24" cy="18" r="142"/>
+    <circle cx="24" cy="18" r="88" stroke="#e8c07c"/>
+  </g>
+
+  <!-- Starfield -->
+  <g fill="#e6eeff">
+    <circle cx="142" cy="88" r="1.5" opacity="0.65"/>
+    <circle cx="318" cy="64" r="1.2" opacity="0.45"/>
+    <circle cx="512" cy="108" r="1.8" opacity="0.55"/>
+    <circle cx="660" cy="74" r="1.4" opacity="0.6"/>
+    <circle cx="728" cy="436" r="1.6" opacity="0.5"/>
+    <circle cx="1182" cy="96" r="2" fill="#f5dca8" opacity="0.8"/>
+    <circle cx="1214" cy="396" r="1.6" opacity="0.55"/>
+    <circle cx="628" cy="462" r="1.3" fill="#f5dca8" opacity="0.6"/>
+    <circle cx="448" cy="482" r="1.2" opacity="0.4"/>
+    <circle cx="1116" cy="472" r="1.5" opacity="0.5"/>
+  </g>
+
+  <!-- Right Side: Celestial 3D Origin Globe -->
+  <g>
+    <circle cx="945" cy="272" r="228" fill="url(#globeHalo)"/>
+    <!-- Outer Astrolabe Calibration Rings -->
+    <circle cx="945" cy="272" r="218" stroke="#b0c4ff" stroke-opacity="0.18" stroke-width="1.2" stroke-dasharray="4 8"/>
+    <circle cx="945" cy="272" r="198" stroke="#e8c07c" stroke-opacity="0.24" stroke-width="1"/>
+
+    <!-- Globe Sphere -->
+    <circle cx="945" cy="272" r="176" fill="url(#globeSphere)"/>
+
+    <!-- Clipped Lat/Lon Grid & Stylized Continents -->
+    <g clip-path="url(#globeClip)">
+      <!-- Parallels -->
+      <ellipse cx="945" cy="272" rx="176" ry="44" stroke="#8da8f8" stroke-opacity="0.22" stroke-width="1"/>
+      <ellipse cx="945" cy="212" rx="164" ry="38" stroke="#8da8f8" stroke-opacity="0.16" stroke-width="1"/>
+      <ellipse cx="945" cy="332" rx="164" ry="38" stroke="#8da8f8" stroke-opacity="0.16" stroke-width="1"/>
+      <ellipse cx="945" cy="158" rx="126" ry="26" stroke="#8da8f8" stroke-opacity="0.12" stroke-width="1"/>
+      <ellipse cx="945" cy="386" rx="126" ry="26" stroke="#8da8f8" stroke-opacity="0.12" stroke-width="1"/>
+      <!-- Meridians -->
+      <ellipse cx="945" cy="272" rx="124" ry="176" stroke="#8da8f8" stroke-opacity="0.18" stroke-width="1"/>
+      <ellipse cx="945" cy="272" rx="64" ry="176" stroke="#8da8f8" stroke-opacity="0.22" stroke-width="1"/>
+      <line x1="945" y1="96" x2="945" y2="448" stroke="#8da8f8" stroke-opacity="0.18" stroke-width="1"/>
+
+      <!-- Stylized Landmass Silhouettes (Eurasia, East Asia, Oceania, Europe) -->
+      <path d="M812 192 Q846 168 896 174 Q944 162 998 178 Q1048 188 1068 220 Q1056 248 1026 258 Q998 274 968 264 Q932 252 908 274 Q874 282 854 256 Q822 238 812 192 Z" fill="#89a5f7" fill-opacity="0.22" stroke="#b0c4ff" stroke-opacity="0.34" stroke-width="1.2"/>
+      <path d="M830 282 Q868 274 892 308 Q904 352 874 388 Q842 380 826 342 Q816 308 830 282 Z" fill="#89a5f7" fill-opacity="0.16" stroke="#b0c4ff" stroke-opacity="0.25" stroke-width="1"/>
+      <path d="M1012 328 Q1046 318 1072 342 Q1074 374 1044 384 Q1016 378 1012 328 Z" fill="#89a5f7" fill-opacity="0.18" stroke="#b0c4ff" stroke-opacity="0.28" stroke-width="1"/>
+      <!-- Japan / East Asia Archipelago Dots -->
+      <ellipse cx="1062" cy="236" rx="11" ry="20" transform="rotate(24 1062 236)" fill="#e8c07c" fill-opacity="0.32" stroke="#f2d59c" stroke-opacity="0.6" stroke-width="1"/>
+    </g>
+
+    <!-- Crisp Rim Highlight -->
+    <circle cx="945" cy="272" r="176" stroke="#b8ccff" stroke-opacity="0.34" stroke-width="1.6"/>
+
+    <!-- Tilted Equatorial Astrolabe Ring -->
+    <g transform="rotate(-18 945 272)">
+      <ellipse cx="945" cy="272" rx="236" ry="70" stroke="url(#goldLine)" stroke-opacity="0.52" stroke-width="1.8"/>
+    </g>
+
+    <!-- Traffic Arcs -->
+    <path d="M848 214 Q958 120 1058 232" stroke="url(#arc1)" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M876 238 Q950 184 1006 286" stroke="url(#arc1)" stroke-width="1.8" stroke-linecap="round" opacity="0.82"/>
+    <path d="M824 278 Q928 192 1058 232" stroke="url(#arc2)" stroke-width="1.9" stroke-linecap="round"/>
+    <path d="M1006 286 Q1046 298 1058 232" stroke="#52c690" stroke-opacity="0.72" stroke-width="1.6" stroke-dasharray="4 4"/>
+    <path d="M1044 352 Q1068 292 1058 232" stroke="#e8c07c" stroke-opacity="0.62" stroke-width="1.5"/>
+
+    <!-- Glowing City Beacons -->
+    <!-- Tokyo Hub -->
+    <circle cx="1058" cy="232" r="15" fill="#e8c07c" fill-opacity="0.24"/>
+    <circle cx="1058" cy="232" r="7.5" fill="#e8c07c" fill-opacity="0.55"/>
+    <circle cx="1058" cy="232" r="4" fill="#fff8e6"/>
+    <!-- Singapore -->
+    <circle cx="1006" cy="286" r="11" fill="#52c690" fill-opacity="0.22"/>
+    <circle cx="1006" cy="286" r="3.8" fill="#a7f3d0"/>
+    <!-- Frankfurt / EU -->
+    <circle cx="848" cy="214" r="12" fill="#b0c4ff" fill-opacity="0.25"/>
+    <circle cx="848" cy="214" r="4" fill="#eef3ff"/>
+    <!-- Bot / AI Beacon -->
+    <circle cx="824" cy="278" r="10" fill="#c29cf7" fill-opacity="0.26"/>
+    <circle cx="824" cy="278" r="3.4" fill="#e6d4ff"/>
+    <!-- Sydney -->
+    <circle cx="1044" cy="352" r="8" fill="#e8c07c" fill-opacity="0.22"/>
+    <circle cx="1044" cy="352" r="2.8" fill="#fce8bc"/>
+  </g>
+
+  <!-- Left Side: Editorial Brand Lockup -->
+  <g transform="translate(82, 92)">
+    <!-- Mini Brand Mark -->
+    <g transform="translate(0, 0)">
+      <rect width="54" height="54" rx="15" fill="#131c38" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.2"/>
+      <circle cx="27" cy="27" r="16" stroke="#b0c4ff" stroke-opacity="0.8" stroke-width="1.6"/>
+      <ellipse cx="27" cy="27" rx="22" ry="7.5" transform="rotate(-26 27 27)" stroke="#e8c07c" stroke-width="1.6"/>
+      <path d="M27 16 C27.8 23 31 26.2 38 27 C31 27.8 27.8 31 27 38 C26.2 31 23 27.8 16 27 C23 26.2 26.2 23 27 16 Z" fill="#f3d69c"/>
+    </g>
+
+    <!-- Kicker -->
+    <text x="72" y="23" fill="#e8c07c" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" letter-spacing="2.4">✦ CELESTIAL OBSERVATORY</text>
+    <text x="72" y="45" fill="#9ea8bf" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5" font-weight="500">Zero-Server-Install SSH Log Analytics</text>
+
+    <!-- Title -->
+    <text x="0" y="138" fill="#f4f6fc" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="68" font-weight="500" letter-spacing="-0.5">Hoshi Logs</text>
+    <path d="M358 100 C360 110 364 114 374 116 C364 118 360 122 358 132 C356 122 352 118 342 116 C352 114 356 110 358 100 Z" fill="#e8c07c"/>
+
+    <!-- Subtitle -->
+    <text x="0" y="184" fill="#c2cadc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="400">Local-first multi-server web access log &amp; request</text>
+    <text x="0" y="213" fill="#c2cadc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="400">attribution over SSH — with an interactive 3D globe.</text>
+
+    <!-- Glass Feature Pills Row 1 -->
+    <g transform="translate(0, 250)">
+      <rect width="184" height="36" rx="18" fill="url(#pillFill)" stroke="#ffffff" stroke-opacity="0.14"/>
+      <circle cx="20" cy="18" r="4" fill="#52c690"/>
+      <text x="33" y="22.5" fill="#edf0f7" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">Zero Server Agents</text>
+
+      <rect x="196" width="166" height="36" rx="18" fill="url(#pillFill)" stroke="#e8c07c" stroke-opacity="0.34"/>
+      <circle cx="216" cy="18" r="4" fill="#e8c07c"/>
+      <text x="229" y="22.5" fill="#edf0f7" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">3D Origin Globe</text>
+
+      <rect x="374" width="174" height="36" rx="18" fill="url(#pillFill)" stroke="#b0c4ff" stroke-opacity="0.28"/>
+      <circle cx="394" cy="18" r="4" fill="#b0c4ff"/>
+      <text x="407" y="22.5" fill="#edf0f7" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">AI &amp; Bot Attribution</text>
+    </g>
+
+    <!-- Glass Feature Pills Row 2 -->
+    <g transform="translate(0, 298)">
+      <rect width="186" height="36" rx="18" fill="url(#pillFill)" stroke="#ffffff" stroke-opacity="0.12"/>
+      <circle cx="20" cy="18" r="4" fill="#c29cf7"/>
+      <text x="33" y="22.5" fill="#dce2f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">SFTP + ProxyJump</text>
+
+      <rect x="198" width="182" height="36" rx="18" fill="url(#pillFill)" stroke="#ffffff" stroke-opacity="0.12"/>
+      <circle cx="218" cy="18" r="4" fill="#8ad4f5"/>
+      <text x="231" y="22.5" fill="#dce2f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">Single Static Binary</text>
+
+      <rect x="392" width="156" height="36" rx="18" fill="url(#pillFill)" stroke="#ffffff" stroke-opacity="0.12"/>
+      <circle cx="412" cy="18" r="4" fill="#f3b28c"/>
+      <text x="425" y="22.5" fill="#dce2f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="500">Offline GeoIP</text>
+    </g>
+
+    <!-- Bottom Technical Strip -->
+    <text x="0" y="378" fill="#7f889c" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">Nginx · Apache · Caddy · JSON · Custom Patterns  |  Pure Go · Embedded SQLite · MIT</text>
+  </g>
+</svg>

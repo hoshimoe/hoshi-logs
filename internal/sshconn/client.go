@@ -102,10 +102,11 @@ func Dial(ctx context.Context, srv storage.Server, opts DialOptions) (*Connectio
 	}
 
 	sshCfg := &ssh.ClientConfig{
-		User:            resolved.User,
-		Auth:            authMethods,
-		HostKeyCallback: buildHostKeyCallback(srv.HostKeyPolicy, srv.PinnedFingerprint, opts.KnownHostsPath),
-		Timeout:         opts.Timeout,
+		User:              resolved.User,
+		Auth:              authMethods,
+		HostKeyCallback:   buildHostKeyCallback(srv.HostKeyPolicy, srv.PinnedFingerprint, resolved.UserKnownHostsFiles, opts.KnownHostsPath, resolved.HostKeyAlias, resolved.Port),
+		HostKeyAlgorithms: preferredHostKeyAlgos(srv.PinnedFingerprint, resolved.UserKnownHostsFiles, opts.KnownHostsPath, resolved.HostName, resolved.HostKeyAlias, resolved.Port),
+		Timeout:           opts.Timeout,
 	}
 
 	targetAddr := net.JoinHostPort(resolved.HostName, strconv.Itoa(resolved.Port))
@@ -121,10 +122,11 @@ func Dial(ctx context.Context, srv storage.Server, opts DialOptions) (*Connectio
 				conn.closers = append(conn.closers, hopAgentCloser)
 			}
 			hopCfg := &ssh.ClientConfig{
-				User:            hopTarget.User,
-				Auth:            hopAuth,
-				HostKeyCallback: buildHostKeyCallback(srv.HostKeyPolicy, "", opts.KnownHostsPath),
-				Timeout:         opts.Timeout,
+				User:              hopTarget.User,
+				Auth:              hopAuth,
+				HostKeyCallback:   buildHostKeyCallback(srv.HostKeyPolicy, "", hopTarget.UserKnownHostsFiles, opts.KnownHostsPath, hopTarget.HostKeyAlias, hopTarget.Port),
+				HostKeyAlgorithms: preferredHostKeyAlgos("", hopTarget.UserKnownHostsFiles, opts.KnownHostsPath, hopTarget.HostName, hopTarget.HostKeyAlias, hopTarget.Port),
+				Timeout:           opts.Timeout,
 			}
 			hopAddr := net.JoinHostPort(hopTarget.HostName, strconv.Itoa(hopTarget.Port))
 			var hopClient *ssh.Client

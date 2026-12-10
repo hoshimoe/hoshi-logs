@@ -1,9 +1,16 @@
 package sshconn
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestSSHConfigDiscoveryAndInclude(t *testing.T) {
@@ -75,5 +82,76 @@ func TestShellQuoteSafety(t *testing.T) {
 	want := `'/var/log/nginx/a'\''b $(rm -rf /).log'`
 	if got != want {
 		t.Fatalf("shellQuote = %q, want %q", got, want)
+	}
+}
+
+func TestSSHConfigUserKnownHostsAndHostKeyAlias(t *testing.T) {
+	dir := t.TempDir()
+	khFile := filepath.Join(dir, "custom_known_hosts")
+
+	pub1, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub1, err := ssh.NewPublicKey(pub1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub2, err := ssh.NewPublicKey(pub2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	line := knownhosts.Line([]string{"198.51.100.42"}, sshPub1) + "\n"
+	if err := os.WriteFile(khFile, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfgPath, []byte(`
+Host edge-v6
+    HostName 2001:db8::42
+    HostKeyAlias 198.51.100.42
+    User ops
+    UserKnownHostsFile `+filepath.ToSlash(khFile)+`
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := ResolveSSHConfig(cfgPath, "edge-v6")
+	if res.HostKeyAlias != "198.51.100.42" {
+		t.Fatalf("HostKeyAlias = %q, want 198.51.100.42", res.HostKeyAlias)
+	}
+	if len(res.UserKnownHostsFiles) != 1 || filepath.Clean(res.UserKnownHostsFiles[0]) != filepath.Clean(khFile) {
+		t.Fatalf("UserKnownHostsFiles = %+v, want [%s]", res.UserKnownHostsFiles, khFile)
+	}
+
+	cb := buildHostKeyCallback("strict", "", res.UserKnownHostsFiles, filepath.Join(dir, "missing_global"), res.HostKeyAlias, res.Port)
+	remote := &net.TCPAddr{IP: net.ParseIP("2001:db8::42"), Port: 22}
+
+	if err := cb("[2001:db8::42]:22", remote, sshPub1); err != nil {
+		t.Fatalf("expected trusted host key via UserKnownHostsFile + HostKeyAlias, got %v", err)
+	}
+
+	algos := preferredHostKeyAlgos("", res.UserKnownHostsFiles, filepath.Join(dir, "missing_global"), res.HostName, res.HostKeyAlias, res.Port)
+	if len(algos) != 1 || algos[0] != ssh.KeyAlgoED25519 {
+		t.Fatalf("preferredHostKeyAlgos = %+v, want [%s]", algos, ssh.KeyAlgoED25519)
+	}
+
+	err = cb("[2001:db8::42]:22", remote, sshPub2)
+	var mis *HostKeyMismatchError
+	if !errors.As(err, &mis) {
+		t.Fatalf("expected HostKeyMismatchError for wrong key, got %v", err)
+	}
+
+	cbUnknown := buildHostKeyCallback("strict", "", nil, filepath.Join(dir, "missing_global"), "", 22)
+	err = cbUnknown("203.0.113.9:22", remote, sshPub1)
+	var unk *HostKeyUnknownError
+	if !errors.As(err, &unk) {
+		t.Fatalf("expected HostKeyUnknownError, got %v", err)
 	}
 }

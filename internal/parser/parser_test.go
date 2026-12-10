@@ -85,6 +85,23 @@ func TestAutoAndPresets(t *testing.T) {
 			wantRefH:  "status.example.com",
 			wantPath:  "/health", wantCode: 200, wantMs: 35,
 		},
+		{
+			name:      "custom nginx key-value gateway with multi-upstream",
+			cfg:       FormatConfig{Engine: "custom", Pattern: `$remote_addr peer=$realip_remote_addr host=$host [$time_local] "$request_method $uri $server_protocol" status=$status bytes=$body_bytes_sent upstream=$upstream_addr upstream_status=$upstream_status request_time=$request_time upstream_time=$upstream_response_time`},
+			line:      `203.0.113.8 peer=198.51.100.2 host=blog.example.org [10/Dec/2026:22:52:09 +0900] "GET /posts/1 HTTP/2.0" status=200 bytes=1840 upstream=127.0.0.1:8080, 127.0.0.1:8081 upstream_status=502, 200 request_time=0.045 upstream_time=0.010, 0.032`,
+			wantIP:    "203.0.113.8",
+			wantVHost: "blog.example.org",
+			wantPath:  "/posts/1", wantCode: 200, wantMs: 45,
+		},
+		{
+			name:      "custom nginx quoted multi-token fields",
+			cfg:       FormatConfig{Engine: "custom", Pattern: `$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent rt=$request_time urt="$upstream_response_time" req=$request_id host="$host" ref="$http_referer" slot=$slot node=$node rel="$rel" cfg="$cfg" ua="$http_user_agent"`},
+			line:      `2001:db8::5 - - [10/Dec/2026:10:36:35 +0000] "GET /oauth/authorize HTTP/2.0" 200 1951 rt=0.012 urt="0.005, 0.007" req=abc123 host="id.example.org" ref="https://app.example.org/" slot=stable node=edge-01 rel="rev1, rev2" cfg="cfg1" ua="Mozilla/5.0 Chrome/131.0"`,
+			wantIP:    "2001:db8::5",
+			wantVHost: "id.example.org",
+			wantRefH:  "app.example.org",
+			wantPath:  "/oauth/authorize", wantCode: 200, wantMs: 12,
+		},
 	}
 
 	for _, tc := range cases {

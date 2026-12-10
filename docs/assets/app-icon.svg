@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172244"/>
+      <stop offset="52%" stop-color="#0d1428"/>
+      <stop offset="100%" stop-color="#070a12"/>
+    </linearGradient>
+    <radialGradient id="nebulaA" cx="28%" cy="22%" r="58%">
+      <stop offset="0%" stop-color="#5d79eb" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#4860d4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nebulaB" cx="78%" cy="80%" r="52%">
+      <stop offset="0%" stop-color="#e8c07c" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ba8440" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="120" y1="100" x2="392" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8e5be"/>
+      <stop offset="50%" stop-color="#e8c07c"/>
+      <stop offset="100%" stop-color="#b98642"/>
+    </linearGradient>
+    <linearGradient id="starlight" x1="90" y1="120" x2="420" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8e4ff"/>
+      <stop offset="55%" stop-color="#9cb5f8"/>
+      <stop offset="100%" stop-color="#e8c07c"/>
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff4da" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#e8c07c" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#e8c07c" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#nebulaA)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#nebulaB)"/>
+  <rect x="21.5" y="21.5" width="469" height="469" rx="110.5" stroke="#ffffff" stroke-opacity="0.14" stroke-width="3"/>
+
+  <circle cx="104" cy="116" r="2.6" fill="#dce7ff" fill-opacity="0.75"/>
+  <circle cx="406" cy="128" r="2.2" fill="#f6dfaf" fill-opacity="0.8"/>
+  <circle cx="384" cy="398" r="2.8" fill="#c7d8ff" fill-opacity="0.65"/>
+  <circle cx="118" cy="382" r="2" fill="#f6dfaf" fill-opacity="0.6"/>
+  <circle cx="164" cy="86" r="1.5" fill="#ffffff" fill-opacity="0.45"/>
+  <circle cx="424" cy="276" r="1.8" fill="#ffffff" fill-opacity="0.42"/>
+
+  <circle cx="256" cy="256" r="118" fill="url(#coreGlow)"/>
+  <circle cx="256" cy="256" r="168" stroke="url(#starlight)" stroke-opacity="0.34" stroke-width="2.5" stroke-dasharray="5 9"/>
+  <circle cx="256" cy="256" r="144" stroke="url(#starlight)" stroke-opacity="0.88" stroke-width="5"/>
+
+  <ellipse cx="256" cy="256" rx="74" ry="144" stroke="#b5c9ff" stroke-opacity="0.45" stroke-width="3.2"/>
+  <ellipse cx="256" cy="256" rx="144" ry="52" stroke="#b5c9ff" stroke-opacity="0.42" stroke-width="3.2"/>
+
+  <g transform="rotate(-26 256 256)">
+    <ellipse cx="256" cy="256" rx="188" ry="66" stroke="url(#gold)" stroke-width="5.5" stroke-opacity="0.92"/>
+    <circle cx="441" cy="256" r="9.5" fill="#fff3d6"/>
+    <circle cx="441" cy="256" r="17" fill="#e8c07c" fill-opacity="0.28"/>
+    <circle cx="71" cy="256" r="6" fill="#b0c4ff"/>
+  </g>
+
+  <line x1="256" y1="88" x2="256" y2="110" stroke="url(#gold)" stroke-width="4" stroke-linecap="round"/>
+  <line x1="256" y1="402" x2="256" y2="424" stroke="url(#gold)" stroke-width="4" stroke-linecap="round"/>
+  <line x1="88" y1="256" x2="110" y2="256" stroke="#b5c9ff" stroke-opacity="0.7" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="402" y1="256" x2="424" y2="256" stroke="#b5c9ff" stroke-opacity="0.7" stroke-width="3.5" stroke-linecap="round"/>
+
+  <path d="M256 172 C261 224 288 251 340 256 C288 261 261 288 256 340 C251 288 224 261 172 256 C224 251 251 224 256 172 Z" fill="url(#gold)"/>
+  <circle cx="256" cy="256" r="14" fill="#fffaf0"/>
+</svg>

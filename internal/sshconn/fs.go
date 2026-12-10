@@ -49,7 +49,11 @@ type SFTPFS struct {
 }
 
 func NewSFTPFS(sshClient *ssh.Client) (*SFTPFS, error) {
-	sc, err := sftp.NewClient(sshClient)
+	sc, err := sftp.NewClient(
+		sshClient,
+		sftp.UseConcurrentReads(true),
+		sftp.MaxConcurrentRequestsPerFile(16),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("sftp subsystem: %w", err)
 	}
@@ -113,6 +117,15 @@ func (f *SFTPFS) ReadHead(remotePath string, n int) ([]byte, error) {
 	return buf[:readN], nil
 }
 
+type bufferedReadCloser struct {
+	*bufio.Reader
+	closer io.Closer
+}
+
+func (b *bufferedReadCloser) Close() error {
+	return b.closer.Close()
+}
+
 func (f *SFTPFS) OpenRange(remotePath string, offset int64) (io.ReadCloser, error) {
 	rf, err := f.client.Open(remotePath)
 	if err != nil {
@@ -124,7 +137,10 @@ func (f *SFTPFS) OpenRange(remotePath string, offset int64) (io.ReadCloser, erro
 			return nil, err
 		}
 	}
-	return rf, nil
+	return &bufferedReadCloser{
+		Reader: bufio.NewReaderSize(rf, 256*1024),
+		closer: rf,
+	}, nil
 }
 
 // --- SSH Exec Implementation (zero-install POSIX + optional sudo -n) ---

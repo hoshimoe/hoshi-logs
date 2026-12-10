@@ -413,7 +413,7 @@ func (m *Manager) syncFile(
 		}
 		defer decomp.Close()
 
-		_, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, 0, decomp, p)
+		_, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, src.ExcludePaths, 0, decomp, p)
 		if err != nil {
 			return tf.Size, lp, ls, ri, err
 		}
@@ -472,7 +472,7 @@ func (m *Manager) syncFile(
 	}
 	defer rc.Close()
 
-	consumed, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, startOffset, rc, p)
+	consumed, lp, ls, ri, err := m.consumeStream(ctx, srv.ID, src.ID, tf.Path, src.ExcludePaths, startOffset, rc, p)
 	if err != nil && consumed == 0 {
 		return 0, lp, ls, ri, err
 	}
@@ -512,12 +512,13 @@ func readHeadWithFallback(fs sshconn.LogFS, sshConn *sshconn.Connection, srv sto
 // half-written trailing log line is cleanly picked up on the next sync.
 func (m *Manager) consumeStream(
 	ctx context.Context,
-	serverID, sourceID, remotePath string,
+	serverID, sourceID, remotePath, excludePaths string,
 	baseOffset int64,
 	r io.Reader,
 	p parser.Parser,
 ) (consumed int64, linesParsed, linesSkipped, rowsInserted int, err error) {
 	reader := bufio.NewReaderSize(r, 256*1024)
+	excludeRules := parseExcludePaths(excludePaths)
 	const batchSize = 1000
 	batch := make([]storage.IngestRecord, 0, batchSize)
 
@@ -547,13 +548,15 @@ func (m *Manager) consumeStream(
 					if entry, perr := p.Parse(trimmed); perr == nil {
 						lineOff := baseOffset + consumed
 						consumed += int64(len(line))
-						linesParsed++
-						batch = append(batch, storage.IngestRecord{
-							Entry:      entry,
-							RemotePath: remotePath,
-							LineOffset: lineOff,
-							RawLine:    trimmed,
-						})
+						if !matchesExcludePaths(excludeRules, entry.Path) {
+							linesParsed++
+							batch = append(batch, storage.IngestRecord{
+								Entry:      entry,
+								RemotePath: remotePath,
+								LineOffset: lineOff,
+								RawLine:    trimmed,
+							})
+						}
 					}
 				}
 				break
@@ -565,7 +568,7 @@ func (m *Manager) consumeStream(
 				entry, perr := p.Parse(trimmed)
 				if perr != nil {
 					linesSkipped++
-				} else {
+				} else if !matchesExcludePaths(excludeRules, entry.Path) {
 					linesParsed++
 					batch = append(batch, storage.IngestRecord{
 						Entry:      entry,
@@ -737,9 +740,10 @@ func (m *Manager) runTailLoop(ctx context.Context, srv storage.Server) {
 			wg.Add(1)
 			go func(s storage.LogSource, pr parser.Parser, off int64) {
 				defer wg.Done()
+				excludeRules := parseExcludePaths(s.ExcludePaths)
 				_ = sshconn.TailStream(ctx, conn.Client, srv.UseSudo, s.Path, off, func(line string, lineOffset int64) error {
 					entry, perr := pr.Parse(line)
-					if perr != nil {
+					if perr != nil || matchesExcludePaths(excludeRules, entry.Path) {
 						return nil
 					}
 					ins, ierr := m.store.InsertBatch(srv.ID, s.ID, []storage.IngestRecord{{
@@ -912,16 +916,43 @@ func wrapDecompressor(r io.Reader, ext string) (io.ReadCloser, error) {
 }
 
 func matchBasename(pattern, name string) (bool, error) {
-	// Support comma-separated patterns like "access*.log*,*.access.log*"
+	// Support comma-separated inclusion and !exclusion patterns, e.g.:
+	// "*access.log*, !*-control.access.log*, !*-internal.access.log*"
+	var includes, excludes []string
 	for _, pat := range strings.Split(pattern, ",") {
 		pat = strings.TrimSpace(pat)
 		if pat == "" {
 			continue
 		}
+		if strings.HasPrefix(pat, "!") {
+			if ex := strings.TrimSpace(pat[1:]); ex != "" {
+				excludes = append(excludes, ex)
+			}
+		} else {
+			includes = append(includes, pat)
+		}
+	}
+	matchOne := func(pat string) (bool, error) {
 		ok, err := path.Match(pat, name)
 		if err != nil {
 			ok, err = filepath.Match(pat, name)
 		}
+		return ok, err
+	}
+	for _, ex := range excludes {
+		ok, err := matchOne(ex)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return false, nil
+		}
+	}
+	if len(includes) == 0 {
+		return true, nil
+	}
+	for _, inc := range includes {
+		ok, err := matchOne(inc)
 		if err != nil {
 			return false, err
 		}
@@ -930,4 +961,35 @@ func matchBasename(pattern, name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func parseExcludePaths(spec string) []string {
+	var rules []string
+	for _, r := range strings.Split(spec, ",") {
+		r = strings.TrimSpace(r)
+		if r != "" {
+			rules = append(rules, r)
+		}
+	}
+	return rules
+}
+
+func matchesExcludePaths(rules []string, reqPath string) bool {
+	if len(rules) == 0 {
+		return false
+	}
+	for _, rule := range rules {
+		if reqPath == rule {
+			return true
+		}
+		if strings.HasSuffix(rule, "/") && strings.HasPrefix(reqPath, rule) {
+			return true
+		}
+		if strings.ContainsAny(rule, "*?[") {
+			if ok, err := path.Match(rule, reqPath); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
 }

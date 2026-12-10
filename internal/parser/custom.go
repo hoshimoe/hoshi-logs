@@ -38,6 +38,10 @@ var nginxVariables = map[string]string{
 	"server_name":            "vhost",
 	"request_time":           "req_time_sec",
 	"upstream_response_time": "",
+	"upstream_addr":          "",
+	"upstream_status":        "",
+	"realip_remote_addr":     "",
+	"request_id":             "",
 	"request_length":         "",
 	"ssl_protocol":           "",
 	"ssl_cipher":             "",
@@ -80,25 +84,42 @@ func compileNginxCustom(pattern string) (*customParser, error) {
 
 	for i := 0; i < len(pattern); {
 		if pattern[i] == '$' && i+1 < len(pattern) && isVarStart(pattern[i+1]) {
+			start := i
 			j := i + 1
 			for j < len(pattern) && isVarChar(pattern[j]) {
 				j++
 			}
 			name := pattern[i+1 : j]
 			i = j
+			quoted := start > 0 && pattern[start-1] == '"' && j < len(pattern) && pattern[j] == '"'
 
 			field, known := nginxVariables[name]
 			if !known {
-				sb.WriteString(`(.*?)`)
+				if quoted {
+					sb.WriteString(`([^"]*)`)
+				} else {
+					sb.WriteString(`(.*?)`)
+				}
 				fields = append(fields, "")
 				continue
 			}
 			if field == "" {
-				sb.WriteString(`(\S+)`)
+				switch {
+				case quoted:
+					sb.WriteString(`([^"]*)`)
+				case name == "upstream_response_time" || name == "upstream_addr" || name == "upstream_status":
+					sb.WriteString(`(\S+(?:,\s*\S+)*)`)
+				default:
+					sb.WriteString(`(\S+)`)
+				}
 				fields = append(fields, "")
 				continue
 			}
-			sb.WriteString(fieldRegex[field])
+			if quoted && field == "vhost" {
+				sb.WriteString(`([^"]*)`)
+			} else {
+				sb.WriteString(fieldRegex[field])
+			}
 			fields = append(fields, field)
 			continue
 		}

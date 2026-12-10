@@ -19,7 +19,8 @@
   };
 
   function emptyState(el) {
-    el.innerHTML = `<div class="muted small">${escapeHtml(window.I18N.t('empty.noData'))}</div>`;
+    const svg = window.Icons ? window.Icons.emptyIllust() : '';
+    el.innerHTML = `<div class="empty-state-box">${svg}<span class="muted small">${escapeHtml(window.I18N.t('empty.noData'))}</span></div>`;
   }
 
   // Build a smooth monotone-like SVG cubic path through points

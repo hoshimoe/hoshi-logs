@@ -23,22 +23,26 @@ type DiscoveredHost struct {
 
 // ResolvedConfig holds the effective SSH parameters for a target alias/host.
 type ResolvedConfig struct {
-	HostName       string
-	User           string
-	Port           int
-	IdentityFiles  []string
-	ProxyJump      string
-	IdentitiesOnly bool
+	HostName            string
+	User                string
+	Port                int
+	IdentityFiles       []string
+	ProxyJump           string
+	IdentitiesOnly      bool
+	UserKnownHostsFiles []string
+	HostKeyAlias        string
 }
 
 type configBlock struct {
-	patterns       []string
-	hostName       string
-	user           string
-	port           int
-	identityFiles  []string
-	proxyJump      string
-	identitiesOnly *bool
+	patterns            []string
+	hostName            string
+	user                string
+	port                int
+	identityFiles       []string
+	proxyJump           string
+	identitiesOnly      *bool
+	userKnownHostsFiles []string
+	hostKeyAlias        string
 }
 
 // DefaultSSHConfigPath returns ~/.ssh/config.
@@ -164,6 +168,17 @@ func resolveFromBlocks(blocks []configBlock, alias string) ResolvedConfig {
 		if !res.IdentitiesOnly && b.identitiesOnly != nil {
 			res.IdentitiesOnly = *b.identitiesOnly
 		}
+		if len(res.UserKnownHostsFiles) == 0 && len(b.userKnownHostsFiles) > 0 {
+			for _, kh := range b.userKnownHostsFiles {
+				expanded := ExpandPath(kh)
+				if expanded != "" {
+					res.UserKnownHostsFiles = append(res.UserKnownHostsFiles, expanded)
+				}
+			}
+		}
+		if res.HostKeyAlias == "" && b.hostKeyAlias != "" {
+			res.HostKeyAlias = strings.ReplaceAll(b.hostKeyAlias, "%h", alias)
+		}
 		for _, idf := range b.identityFiles {
 			expanded := ExpandPath(idf)
 			if expanded != "" {
@@ -256,6 +271,20 @@ func parseSSHConfigFile(path string, depth int) ([]configBlock, error) {
 				v := strings.EqualFold(val, "yes") || strings.EqualFold(val, "true")
 				if cur.identitiesOnly == nil {
 					cur.identitiesOnly = &v
+				}
+			case "userknownhostsfile":
+				if len(cur.userKnownHostsFiles) == 0 {
+					for _, tok := range strings.Fields(val) {
+						tok = strings.Trim(tok, `"`)
+						if tok == "" || strings.EqualFold(tok, "none") || tok == "/dev/null" {
+							continue
+						}
+						cur.userKnownHostsFiles = append(cur.userKnownHostsFiles, tok)
+					}
+				}
+			case "hostkeyalias":
+				if cur.hostKeyAlias == "" {
+					cur.hostKeyAlias = val
 				}
 			}
 		}

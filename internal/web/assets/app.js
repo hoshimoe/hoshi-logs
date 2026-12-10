@@ -1,6 +1,7 @@
 (() => {
   const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, fmtRelative, countryFlag, statusBadgeClass, toast, openModal, closeModal, copyText } = window.API;
   const { renderTimeline, renderBarList, renderClientMix } = window.Charts;
+  const ico = (name, cls = '') => (window.Icons ? window.Icons.icon(name, cls) : '');
 
   const VALID_TABS = ['overview', 'attribution', 'requests', 'servers', 'settings'];
   const LANG_SHORT = { 'zh-TW': '繁中', 'zh-CN': '简中', en: 'EN', ja: '日本語' };
@@ -117,6 +118,11 @@
     const host = document.getElementById('active-filter-chips');
     host.innerHTML = '';
     const active = Object.entries(state.filters).filter(([, v]) => v);
+    const badge = document.getElementById('filter-count-badge');
+    if (badge) {
+      badge.textContent = String(active.length);
+      badge.classList.toggle('hidden', active.length === 0);
+    }
     if (active.length === 0) {
       host.classList.add('hidden');
       return;
@@ -193,6 +199,8 @@
       ind.title = '與本機 hoshi-logs 服務中斷連線';
       return;
     }
+    const syncBtn = document.getElementById('btn-sync-all');
+    if (syncBtn) syncBtn.classList.toggle('is-syncing', Boolean(state.syncingAll));
     if (state.syncingAll) {
       ind.classList.add('syncing');
       lbl.textContent = window.I18N.t('action.syncing');
@@ -231,7 +239,7 @@
 
     const allPill = document.createElement('button');
     allPill.className = `server-pill ${state.selectedServer === '' && state.selectedGroup === '' ? 'active' : ''}`;
-    allPill.innerHTML = `<span>${escapeHtml(window.I18N.t('servers.all'))}</span><span class="mono small muted">${state.servers.length}</span>`;
+    allPill.innerHTML = `${ico('layers')}<span>${escapeHtml(window.I18N.t('servers.all'))}</span><span class="mono small muted">${state.servers.length}</span>`;
     allPill.addEventListener('click', () => {
       state.selectedServer = '';
       state.selectedGroup = '';
@@ -246,7 +254,7 @@
       names.forEach((grp) => {
         const gp = document.createElement('button');
         gp.className = `server-pill group-pill ${state.selectedGroup === grp && state.selectedServer === '' ? 'active' : ''}`;
-        gp.innerHTML = `<span>${escapeHtml(grp)}</span><span class="mono small muted">${counts.get(grp)}</span>`;
+        gp.innerHTML = `${ico('tag')}<span>${escapeHtml(grp)}</span><span class="mono small muted">${counts.get(grp)}</span>`;
         gp.addEventListener('click', () => {
           state.selectedGroup = (state.selectedGroup === grp && state.selectedServer === '') ? '' : grp;
           state.selectedServer = '';
@@ -259,7 +267,7 @@
       if (ungrouped > 0) {
         const up = document.createElement('button');
         up.className = `server-pill group-pill ${state.selectedGroup === '__ungrouped__' && state.selectedServer === '' ? 'active' : ''}`;
-        up.innerHTML = `<span>${escapeHtml(window.I18N.t('groups.ungrouped'))}</span><span class="mono small muted">${ungrouped}</span>`;
+        up.innerHTML = `${ico('tag')}<span>${escapeHtml(window.I18N.t('groups.ungrouped'))}</span><span class="mono small muted">${ungrouped}</span>`;
         up.addEventListener('click', () => {
           state.selectedGroup = (state.selectedGroup === '__ungrouped__' && state.selectedServer === '') ? '' : '__ungrouped__';
           state.selectedServer = '';
@@ -281,19 +289,83 @@
         })
       : state.servers;
 
-    visibleServers.forEach((srv) => {
-      const pill = document.createElement('button');
-      pill.className = `server-pill ${state.selectedServer === srv.id ? 'active' : ''}`;
-      const dotCls = srv.tailing ? 'tailing' : (srv.last_status || 'idle');
-      pill.innerHTML = `<span class="pill-dot ${escapeHtml(dotCls)}"></span><span>${escapeHtml(srv.name)}</span>`;
-      pill.addEventListener('click', () => {
-        state.selectedServer = state.selectedServer === srv.id ? '' : srv.id;
-        state.page = 0;
-        renderServerPills();
-        refreshActiveTab();
+    // Smart Fleet Scope: show inline pills for <= 3 hosts, or a sleek frosted-glass Server Picker popover for larger fleets!
+    if (visibleServers.length <= 3) {
+      visibleServers.forEach((srv) => {
+        const pill = document.createElement('button');
+        pill.className = `server-pill ${state.selectedServer === srv.id ? 'active' : ''}`;
+        const dotCls = srv.tailing ? 'tailing' : (srv.last_status || 'idle');
+        pill.innerHTML = `<span class="pill-dot ${escapeHtml(dotCls)}"></span><span>${escapeHtml(srv.name)}</span>`;
+        pill.addEventListener('click', () => {
+          state.selectedServer = state.selectedServer === srv.id ? '' : srv.id;
+          state.page = 0;
+          renderServerPills();
+          refreshActiveTab();
+        });
+        host.appendChild(pill);
       });
-      host.appendChild(pill);
-    });
+    } else {
+      const activeSrv = state.servers.find((s) => s.id === state.selectedServer);
+      const pop = document.createElement('div');
+      pop.className = 'popover-host server-picker-host';
+
+      const trig = document.createElement('button');
+      trig.type = 'button';
+      trig.className = `server-pill popover-trigger ${activeSrv ? 'active' : ''}`;
+      trig.setAttribute('aria-haspopup', 'menu');
+      trig.setAttribute('aria-expanded', 'false');
+      if (activeSrv) {
+        const dotCls = activeSrv.tailing ? 'tailing' : (activeSrv.last_status || 'idle');
+        trig.innerHTML = `<span class="pill-dot ${escapeHtml(dotCls)}"></span><span>${escapeHtml(activeSrv.name)}</span><svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+      } else {
+        trig.innerHTML = `${ico('server')}<span>${escapeHtml(window.I18N.t('servers.pickServer'))}</span><span class="mono small muted">${visibleServers.length}</span><svg class="popover-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+      }
+
+      const menu = document.createElement('div');
+      menu.className = 'glass-menu server-picker-menu hidden';
+      menu.setAttribute('role', 'menu');
+
+      if (activeSrv) {
+        const clearItem = document.createElement('button');
+        clearItem.type = 'button';
+        clearItem.className = 'glass-menu-item';
+        clearItem.innerHTML = `<span class="menu-item-lead">${ico('layers')}<span>${escapeHtml(state.selectedGroup || window.I18N.t('servers.all'))}</span></span><span class="mono small muted">${visibleServers.length}</span>`;
+        clearItem.addEventListener('click', () => {
+          state.selectedServer = '';
+          state.page = 0;
+          closePopovers();
+          renderServerPills();
+          refreshActiveTab();
+        });
+        menu.appendChild(clearItem);
+      }
+
+      visibleServers.forEach((srv) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'glass-menu-item';
+        item.setAttribute('role', 'menuitemradio');
+        item.setAttribute('aria-checked', String(state.selectedServer === srv.id));
+        const dotCls = srv.tailing ? 'tailing' : (srv.last_status || 'idle');
+        const gTag = !state.selectedGroup && srv.group_name ? `<span class="menu-group-tag">${escapeHtml(srv.group_name)}</span>` : '';
+        item.innerHTML = `<span class="menu-item-lead"><span class="pill-dot ${escapeHtml(dotCls)}"></span><span>${escapeHtml(srv.name)}</span>${gTag}</span><span class="mono small muted">${fmtNum(srv.request_count || 0)}</span>`;
+        item.addEventListener('click', () => {
+          state.selectedServer = state.selectedServer === srv.id ? '' : srv.id;
+          state.page = 0;
+          closePopovers();
+          renderServerPills();
+          refreshActiveTab();
+        });
+        menu.appendChild(item);
+      });
+
+      trig.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        togglePopover(trig, menu);
+      });
+      pop.append(trig, menu);
+      host.appendChild(pop);
+    }
   }
 
   function renderFleetSection() {
@@ -803,10 +875,10 @@
       return b;
     };
     foot.append(
-      mkBtn(`只看 IP: ${row.ip}`, 'btn-secondary', () => applyQuickFilter('ip', row.ip)),
-      mkBtn('排除此 IP (!)', 'btn-ghost', () => appendExcludeFilter('ip', row.ip)),
-      mkBtn('只看此路徑', 'btn-secondary', () => applyQuickFilter('path', row.path)),
-      mkBtn('排除此路徑 (!)', 'btn-ghost', () => appendExcludeFilter('path', row.path))
+      mkBtn(`${window.I18N.t('inspector.onlyIP')}: ${row.ip}`, 'btn-secondary', () => applyQuickFilter('ip', row.ip)),
+      mkBtn(window.I18N.t('inspector.excludeIP'), 'btn-ghost', () => appendExcludeFilter('ip', row.ip)),
+      mkBtn(window.I18N.t('inspector.onlyPath'), 'btn-secondary', () => applyQuickFilter('path', row.path)),
+      mkBtn(window.I18N.t('inspector.excludePath'), 'btn-ghost', () => appendExcludeFilter('path', row.path))
     );
 
     bd.classList.remove('hidden');
@@ -929,6 +1001,8 @@
   function renderOverview(s) {
     const errRate = s.total_requests > 0 ? ((s.error_count / s.total_requests) * 100).toFixed(1) : '0.0';
     const botRate = s.total_requests > 0 ? ((s.bot_count / s.total_requests) * 100).toFixed(1) : '0.0';
+    const humanCount = Math.max(0, (s.total_requests || 0) - (s.bot_count || 0));
+    const humanRate = s.total_requests > 0 ? ((humanCount / s.total_requests) * 100).toFixed(1) : '0.0';
     const activeSrvs = (s.by_server || []).length;
     const resolvedCountries = (state.geo.countries || []).length;
 
@@ -938,33 +1012,41 @@
     const kpiHost = document.getElementById('kpi-grid');
     kpiHost.innerHTML = `
       <div class="metric-cell clickable" id="kpi-cell-ips" title="Jump to Top Client IPs">
-        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</span>
+        <span class="metric-label">${ico('users', 'metric-icon tint-accent')}${escapeHtml(window.I18N.t('kpi.uniqueIPs'))}</span>
         <span class="metric-val">${fmtNum(s.unique_ips)}</span>
         <span class="metric-sub">${resolvedCountries} ${escapeHtml(window.I18N.t('kpi.subCountries'))}</span>
       </div>
       <div class="metric-cell">
-        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.bandwidth'))}</span>
+        <span class="metric-label">${ico('activity', 'metric-icon tint-gold')}${escapeHtml(window.I18N.t('kpi.bandwidth'))}</span>
         <span class="metric-val">${fmtBytes(s.total_bytes)}</span>
         <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subBytes'))}</span>
       </div>
-      <div class="metric-cell clickable" id="kpi-cell-errors" title="Filter 4xx/5xx error requests">
-        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.errorRate'))}</span>
-        <span class="metric-val">${errRate}%</span>
-        <span class="metric-sub">${fmtNum(s.error_count)} ${escapeHtml(window.I18N.t('kpi.subErrors'))}</span>
+      <div class="metric-cell clickable" id="kpi-cell-humans" title="Filter human visitors">
+        <span class="metric-label">${ico('user', 'metric-icon tint-ok')}${escapeHtml(window.I18N.t('kpi.humanShare'))}</span>
+        <span class="metric-val">${humanRate}%</span>
+        <span class="metric-sub">${fmtNum(humanCount)} ${escapeHtml(window.I18N.t('kpi.subHuman'))}</span>
       </div>
       <div class="metric-cell clickable" id="kpi-cell-bots" title="Inspect bot & client attribution">
-        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.botShare'))}</span>
+        <span class="metric-label">${ico('bot', 'metric-icon tint-bot')}${escapeHtml(window.I18N.t('kpi.botShare'))}</span>
         <span class="metric-val">${botRate}%</span>
         <span class="metric-sub">${fmtNum(s.bot_count)} ${escapeHtml(window.I18N.t('kpi.subBots'))}</span>
       </div>
+      <div class="metric-cell clickable" id="kpi-cell-errors" title="Filter 4xx/5xx error requests">
+        <span class="metric-label">${ico('alert', 'metric-icon tint-seal')}${escapeHtml(window.I18N.t('kpi.errorRate'))}</span>
+        <span class="metric-val">${errRate}%</span>
+        <span class="metric-sub">${fmtNum(s.error_count)} ${escapeHtml(window.I18N.t('kpi.subErrors'))}</span>
+      </div>
       <div class="metric-cell">
-        <span class="metric-label">${escapeHtml(window.I18N.t('kpi.latency'))}</span>
+        <span class="metric-label">${ico('clock', 'metric-icon tint-accent')}${escapeHtml(window.I18N.t('kpi.latency'))}</span>
         <span class="metric-val">${s.avg_req_time_ms > 0 ? Math.round(s.avg_req_time_ms) + ' ms' : '—'}</span>
         <span class="metric-sub">${escapeHtml(window.I18N.t('kpi.subLatency'))}</span>
       </div>`;
 
     kpiHost.querySelector('#kpi-cell-ips').addEventListener('click', () => {
       document.getElementById('chart-ips').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    kpiHost.querySelector('#kpi-cell-humans').addEventListener('click', () => {
+      applyQuickFilter('client_type', 'human');
     });
     kpiHost.querySelector('#kpi-cell-errors').addEventListener('click', () => {
       applyQuickFilter('status', 'err');

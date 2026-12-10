@@ -1,5 +1,6 @@
 (() => {
   const { request, escapeHtml, fmtNum, fmtBytes, fmtTime, fmtRelative, toast, openModal, closeModal, confirmDialog } = window.API;
+  const ico = (name, cls = '') => (window.Icons ? window.Icons.icon(name, cls) : '');
 
   function statusBadge(status, tailing) {
     if (tailing) return '<span class="badge badge-warn">Tailing</span>';
@@ -182,20 +183,21 @@
         ? 'local filesystem'
         : `${srv.username ? srv.username + '@' : ''}${srv.host || srv.ssh_alias}:${srv.port || 22}${srv.proxy_jump ? ' via ' + srv.proxy_jump : ''}`;
       const modeBadges = srv.transport === 'ssh'
-        ? `<span class="badge badge-accent">SSH · ${escapeHtml(srv.read_mode || 'auto')}</span>${srv.use_sudo ? '<span class="badge badge-warn">sudo</span>' : ''}`
-        : '<span class="badge badge-subtle">Local</span>';
+        ? `<span class="badge badge-accent">${ico('terminal')}SSH · ${escapeHtml(srv.read_mode || 'auto')}</span>${srv.use_sudo ? `<span class="badge badge-warn">${ico('shield')}sudo</span>` : ''}`
+        : `<span class="badge badge-subtle">${ico('folder')}Local</span>`;
 
       const sourcesHtml = (srv.sources && srv.sources.length > 0)
         ? srv.sources.map((src) => `
             <div class="source-item" data-source-id="${escapeHtml(src.id)}">
-              <div class="source-path" title="${escapeHtml(src.path)}">
-                <strong>${escapeHtml(src.name)}</strong> · ${escapeHtml(src.path)}${src.glob_pattern ? ` (${escapeHtml(src.glob_pattern)})` : ''}
+              <div class="source-path" title="${escapeHtml(src.path)}${src.exclude_paths ? ' | exclude: ' + escapeHtml(src.exclude_paths) : ''}">
+                ${ico('file', 'source-icon')}<strong>${escapeHtml(src.name)}</strong> · ${escapeHtml(src.path)}${src.glob_pattern ? ` (${escapeHtml(src.glob_pattern)})` : ''}
                 ${src.recursive ? '<span class="badge badge-accent">recursive</span>' : ''}
+                ${src.exclude_paths ? `<span class="badge badge-warn">-${escapeHtml(src.exclude_paths)}</span>` : ''}
                 <span class="badge badge-subtle">${escapeHtml(src.format.engine || 'auto')}</span>
               </div>
               <div>
-                <button class="btn btn-ghost btn-sm btn-edit-src" data-src-id="${escapeHtml(src.id)}">${escapeHtml(window.I18N.t('servers.edit'))}</button>
-                <button class="btn btn-danger btn-sm btn-del-src" data-src-id="${escapeHtml(src.id)}">&times;</button>
+                <button class="btn btn-ghost btn-sm btn-edit-src" data-src-id="${escapeHtml(src.id)}">${ico('edit')}${escapeHtml(window.I18N.t('servers.edit'))}</button>
+                <button class="btn btn-danger btn-sm btn-del-src" data-src-id="${escapeHtml(src.id)}" aria-label="Remove source">${ico('trash')}</button>
               </div>
             </div>`).join('')
         : `<div class="muted small">${escapeHtml(window.I18N.t('servers.noSources'))}</div>`;
@@ -225,10 +227,11 @@
         <div class="server-card-head">
           <div>
             <div class="server-title">
+              ${ico('server', 'server-head-icon')}
               <span>${escapeHtml(srv.name)}</span>
               ${statusBadge(srv.last_status, srv.tailing)}
               ${modeBadges}
-              <button type="button" class="group-badge-btn ${srv.group_name ? '' : 'empty-group'} btn-quick-group" title="設定或變更分組">${srv.group_name ? escapeHtml(srv.group_name) : escapeHtml(window.I18N.t('groups.setGroup'))}</button>
+              <button type="button" class="group-badge-btn ${srv.group_name ? '' : 'empty-group'} btn-quick-group" title="設定或變更分組">${ico('tag')}${srv.group_name ? escapeHtml(srv.group_name) : escapeHtml(window.I18N.t('groups.setGroup'))}</button>
             </div>
             <div class="server-meta">${escapeHtml(targetDesc)} · ${fmtNum(srv.request_count)} reqs · last sync ${escapeHtml(fmtRelative(srv.last_sync_at))}</div>
           </div>
@@ -236,12 +239,12 @@
         ${errorHtml}
         <div class="source-list">${sourcesHtml}</div>
         <div class="server-actions">
-          <button class="btn btn-primary btn-sm btn-sync">${escapeHtml(window.I18N.t('servers.syncNow'))}</button>
-          <button class="btn btn-secondary btn-sm btn-tail">${escapeHtml(srv.tailing ? window.I18N.t('servers.stopTail') : window.I18N.t('servers.startTail'))}</button>
-          <button class="btn btn-secondary btn-sm btn-add-source">${escapeHtml(window.I18N.t('servers.addSource'))}</button>
-          ${srv.transport === 'ssh' ? `<button class="btn btn-ghost btn-sm btn-test">${escapeHtml(window.I18N.t('servers.test'))}</button><button class="btn btn-ghost btn-sm btn-creds">Key/Pass</button>` : ''}
-          <button class="btn btn-ghost btn-sm btn-edit">${escapeHtml(window.I18N.t('servers.edit'))}</button>
-          <button class="btn btn-danger btn-sm btn-delete">${escapeHtml(window.I18N.t('servers.delete'))}</button>
+          <button class="btn btn-primary btn-sm btn-sync">${ico('sync')}${escapeHtml(window.I18N.t('servers.syncNow'))}</button>
+          <button class="btn btn-secondary btn-sm btn-tail">${ico(srv.tailing ? 'stop' : 'play')}${escapeHtml(srv.tailing ? window.I18N.t('servers.stopTail') : window.I18N.t('servers.startTail'))}</button>
+          <button class="btn btn-secondary btn-sm btn-add-source">${ico('plus')}${escapeHtml(window.I18N.t('servers.addSource'))}</button>
+          ${srv.transport === 'ssh' ? `<button class="btn btn-ghost btn-sm btn-test">${ico('zap')}${escapeHtml(window.I18N.t('servers.test'))}</button><button class="btn btn-ghost btn-sm btn-creds">${ico('key')}Key/Pass</button>` : ''}
+          <button class="btn btn-ghost btn-sm btn-edit">${ico('edit')}${escapeHtml(window.I18N.t('servers.edit'))}</button>
+          <button class="btn btn-danger btn-sm btn-delete">${ico('trash')}${escapeHtml(window.I18N.t('servers.delete'))}</button>
         </div>`;
 
       const quickGroupBtn = card.querySelector('.btn-quick-group');
@@ -725,11 +728,12 @@
         </div>
       </div>
       <div class="grid-2-tight">
-        <label class="field"><span>Glob Pattern (comma-separated, e.g. *access*.log*,*.access.log*)</span><input type="text" id="src-glob" value="${escapeHtml(src.glob_pattern)}" placeholder="*access*.log*"></label>
+        <label class="field"><span>Glob Pattern (supports !exclude, e.g. *access*.log*, !*-control*)</span><input type="text" id="src-glob" value="${escapeHtml(src.glob_pattern)}" placeholder="*access*.log*"></label>
         <div class="form-stack checkbox-align">
           <label class="checkbox-field"><input type="checkbox" id="src-recursive" ${src.recursive ? 'checked' : ''}><span>遞迴掃描子目錄 (Recursive)</span></label>
         </div>
       </div>
+      <label class="field"><span>Exclude Request Paths at Ingest (optional, comma-separated, e.g. /healthz, /control/)</span><input type="text" id="src-exclude-paths" value="${escapeHtml(src.exclude_paths || '')}" placeholder="/healthz, /metrics"></label>
       <div class="grid-2-tight">
         <label class="field">
           <span>Parser Engine</span>
@@ -800,7 +804,7 @@
         (res.entries || []).forEach((ent) => {
           const row = document.createElement('div');
           row.className = 'browser-row';
-          row.innerHTML = `<span class="mono">${ent.is_dir ? '📁 ' : '📄 '}${escapeHtml(ent.name)}</span><span class="muted small mono">${ent.is_dir ? '' : fmtBytes(ent.size)}</span>`;
+          row.innerHTML = `<span class="mono browser-entry-label">${ico(ent.is_dir ? 'folder' : 'file')}${escapeHtml(ent.name)}</span><span class="muted small mono">${ent.is_dir ? '' : fmtBytes(ent.size)}</span>`;
           row.addEventListener('click', () => {
             if (ent.is_dir) {
               browseDir(ent.path);
@@ -839,6 +843,7 @@
         name: body.querySelector('#src-name').value.trim(),
         path: body.querySelector('#src-path').value.trim(),
         glob_pattern: body.querySelector('#src-glob').value.trim(),
+        exclude_paths: body.querySelector('#src-exclude-paths').value.trim(),
         recursive: body.querySelector('#src-recursive').checked,
         format: {
           engine: body.querySelector('#src-engine').value,

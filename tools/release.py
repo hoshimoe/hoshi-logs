@@ -67,6 +67,8 @@ DOCUMENTS = (
     "LICENSE",
     "README.md",
     "README.zh-TW.md",
+    "README.zh-CN.md",
+    "README.ja.md",
 )
 
 # Third-party works compiled into the executable through internal/web/assets.

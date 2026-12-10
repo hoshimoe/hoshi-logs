@@ -1,0 +1,17 @@
+{
+  "name": "Hoshi Logs — Celestial Multi-Server Access Observatory",
+  "short_name": "Hoshi Logs",
+  "description": "Local-first, zero-server-install multi-server web access log & request attribution observatory over SSH with an interactive 3D origin globe.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080b12",
+  "theme_color": "#080b12",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
