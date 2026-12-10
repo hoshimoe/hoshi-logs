@@ -131,25 +131,25 @@ type StatsResult struct {
 	RangeEarliestUnix  int64             `json:"range_earliest_unix"`
 	RangeLatestUnix    int64             `json:"range_latest_unix"`
 	UniqueIPs          int64             `json:"unique_ips"`
-	TotalBytes       int64             `json:"total_bytes"`
-	ErrorCount       int64             `json:"error_count"`
-	BotCount         int64             `json:"bot_count"`
-	AvgReqTimeMs     float64           `json:"avg_req_time_ms"`
-	BucketSeconds    int64             `json:"bucket_seconds"`
-	TimeSeries       []TimeBucket      `json:"time_series"`
-	ByServer         []ServerCountItem `json:"by_server"`
-	TopPaths         []CountItem       `json:"top_paths"`
-	TopVHosts        []CountItem       `json:"top_vhosts"`
-	TopReferers      []CountItem       `json:"top_referers"`
-	TopIPs           []IPCountItem     `json:"top_ips"`
-	TopStatuses      []CountItem       `json:"top_statuses"`
-	TopOS            []CountItem       `json:"top_os"`
-	TopBrowsers      []CountItem       `json:"top_browsers"`
-	TopClientTypes   []CountItem       `json:"top_client_types"`
-	TopBots          []CountItem       `json:"top_bots"`
-	TopCountries     []CountItem       `json:"top_countries"`
-	TopNetworkTypes  []CountItem       `json:"top_network_types"`
-	TopOrgs          []CountItem       `json:"top_orgs"`
+	TotalBytes         int64             `json:"total_bytes"`
+	ErrorCount         int64             `json:"error_count"`
+	BotCount           int64             `json:"bot_count"`
+	AvgReqTimeMs       float64           `json:"avg_req_time_ms"`
+	BucketSeconds      int64             `json:"bucket_seconds"`
+	TimeSeries         []TimeBucket      `json:"time_series"`
+	ByServer           []ServerCountItem `json:"by_server"`
+	TopPaths           []CountItem       `json:"top_paths"`
+	TopVHosts          []CountItem       `json:"top_vhosts"`
+	TopReferers        []CountItem       `json:"top_referers"`
+	TopIPs             []IPCountItem     `json:"top_ips"`
+	TopStatuses        []CountItem       `json:"top_statuses"`
+	TopOS              []CountItem       `json:"top_os"`
+	TopBrowsers        []CountItem       `json:"top_browsers"`
+	TopClientTypes     []CountItem       `json:"top_client_types"`
+	TopBots            []CountItem       `json:"top_bots"`
+	TopCountries       []CountItem       `json:"top_countries"`
+	TopNetworkTypes    []CountItem       `json:"top_network_types"`
+	TopOrgs            []CountItem       `json:"top_orgs"`
 }
 
 // GeoCountItem aggregates requests per country for the interactive 3D globe.
