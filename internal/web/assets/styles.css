@@ -644,7 +644,13 @@ input[type="text"].quick-search-input:focus { width: 255px; border-color: rgb(va
 .globe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .globe-canvas.grabbing { cursor: grabbing; }
 
-.globe-corner-tl { position: absolute; top: 18px; left: 20px; display: flex; flex-direction: column; gap: 3px; pointer-events: none; }
+.globe-corner-tl {
+  position: absolute; top: 16px; left: 18px; z-index: 4;
+  display: flex; flex-direction: column; gap: 3px; pointer-events: none;
+  padding: 5px 10px 6px; border-radius: 10px;
+  background: color-mix(in srgb, var(--paper) 64%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
 .globe-corner-bl { position: absolute; bottom: 16px; left: 18px; display: flex; gap: 6px; }
 .globe-corner-br { position: absolute; bottom: 16px; right: 18px; display: flex; gap: 6px; }
 

@@ -102,6 +102,30 @@ func TestAutoAndPresets(t *testing.T) {
 			wantRefH:  "app.example.org",
 			wantPath:  "/oauth/authorize", wantCode: 200, wantMs: 12,
 		},
+		{
+			name:      "custom nginx composite request with spaces in URI",
+			cfg:       FormatConfig{Engine: "custom", Pattern: `$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent rt=$request_time urt="$upstream_response_time" req=$request_id host="$host" ref="$http_referer" ua="$http_user_agent"`},
+			line:      `198.51.100.44 - - [10/Dec/2026:11:00:00 +0000] "GET /nice ports,/Trinity.txt.bak HTTP/1.0" 404 162 rt=0.001 urt="-" req=r1 host="example.org" ref="-" ua="Nmap"`,
+			wantIP:    "198.51.100.44",
+			wantVHost: "example.org",
+			wantPath:  "/nice ports,/Trinity.txt.bak", wantCode: 404, wantMs: 1,
+		},
+		{
+			name:      "custom nginx composite request with empty URI",
+			cfg:       FormatConfig{Engine: "custom", Pattern: `$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent host="$host" ua="$http_user_agent"`},
+			line:      `198.51.100.45 - - [10/Dec/2026:11:01:00 +0000] "GET  HTTP/1.1" 400 157 host="example.org" ua="-"`,
+			wantIP:    "198.51.100.45",
+			wantVHost: "example.org",
+			wantPath:  "", wantCode: 400,
+		},
+		{
+			name:      "custom nginx composite request with trailing space",
+			cfg:       FormatConfig{Engine: "custom", Pattern: `$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent host="$host" ua="$http_user_agent"`},
+			line:      `198.51.100.46 - - [10/Dec/2026:11:02:00 +0000] "GET / HTTP/1.1 " 200 512 host="example.org" ua="curl/8.7.1"`,
+			wantIP:    "198.51.100.46",
+			wantVHost: "example.org",
+			wantPath:  "/", wantCode: 200,
+		},
 	}
 
 	for _, tc := range cases {

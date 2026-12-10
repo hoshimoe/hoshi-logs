@@ -104,7 +104,7 @@ func (r *Resolver) Configure(cfg Config) {
 		cfg.ScanInterval = 20 * time.Second
 	}
 	if cfg.OnlineDelay <= 0 {
-		cfg.OnlineDelay = 1200 * time.Millisecond
+		cfg.OnlineDelay = 500 * time.Millisecond
 	}
 
 	r.mu.Lock()
@@ -208,29 +208,50 @@ func (r *Resolver) Run(ctx context.Context) {
 		case <-timer.C:
 		}
 
-		if err := r.ResolveBatch(ctx); err != nil {
+		hasMore, err := r.resolveBatch(ctx)
+		if err != nil {
 			log.Printf("geo: batch paused: %v", err)
 		}
 
 		r.mu.RLock()
 		interval := r.cfg.ScanInterval
+		hasMMDB := r.cityDB != nil || r.asnDB != nil
 		r.mu.RUnlock()
-		timer.Reset(interval)
+
+		nextWait := interval
+		switch {
+		case err != nil:
+			if nextWait < 30*time.Second {
+				nextWait = 30 * time.Second
+			}
+		case hasMore:
+			if hasMMDB {
+				nextWait = 500 * time.Millisecond
+			} else {
+				nextWait = 2 * time.Second
+			}
+		}
+		timer.Reset(nextWait)
 	}
 }
 
 // ResolveBatch processes up to cfg.BatchSize unresolved IPs.
 func (r *Resolver) ResolveBatch(ctx context.Context) error {
+	_, err := r.resolveBatch(ctx)
+	return err
+}
+
+func (r *Resolver) resolveBatch(ctx context.Context) (bool, error) {
 	r.mu.RLock()
 	cfg := r.cfg
 	hasMMDB := r.cityDB != nil || r.asnDB != nil
 	r.mu.RUnlock()
 
 	if cfg.Mode == ModeOff {
-		return nil
+		return false, nil
 	}
 	if cfg.Mode == ModeMMDB && !hasMMDB {
-		return nil
+		return false, nil
 	}
 
 	limit := cfg.BatchSize
@@ -240,14 +261,14 @@ func (r *Resolver) ResolveBatch(ctx context.Context) error {
 
 	ips, err := r.store.DistinctUnresolvedIPs(limit)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	sentOnline := 0
 	for _, ipStr := range ips {
 		select {
 		case <-ctx.Done():
-			return nil
+			return false, nil
 		default:
 		}
 
@@ -278,20 +299,20 @@ func (r *Resolver) ResolveBatch(ctx context.Context) error {
 			intel, err := r.lookupOnline(ctx, cfg.OnlineEndpoint, ipStr)
 			if err != nil {
 				if sentOnline == 0 {
-					return err
+					return false, err
 				}
-				return nil
+				return false, err
 			}
 			_ = r.store.UpsertIPIntel(intel)
 			sentOnline++
 			select {
 			case <-ctx.Done():
-				return nil
+				return false, nil
 			case <-time.After(cfg.OnlineDelay):
 			}
 		}
 	}
-	return nil
+	return len(ips) >= limit, nil
 }
 
 func (r *Resolver) hasCityDB() bool {

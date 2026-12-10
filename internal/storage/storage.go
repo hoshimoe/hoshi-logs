@@ -4,6 +4,7 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -151,9 +152,11 @@ func DefaultSettings() AppSettings {
 	}
 }
 
-// Store wraps the SQLite database connection.
+// Store wraps the SQLite database connection with a dedicated single-writer pool (db)
+// and a concurrent WAL reader pool (rdb) so heavy analytics queries never stall log ingestion.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	rdb *sql.DB
 }
 
 // New opens or creates a SQLite database at dbPath and applies migrations.
@@ -167,7 +170,7 @@ func New(dbPath string) (*Store, error) {
 		}
 	}
 
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)"
 	if dbPath == ":memory:" {
 		dsn = "file::memory:?cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
 	}
@@ -176,20 +179,43 @@ func New(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite supports a single writer at a time; pinning to 1 connection prevents SQLITE_BUSY under multi-server goroutines.
+	// SQLite supports a single writer at a time; pinning the write pool to 1 connection prevents SQLITE_BUSY under multi-server goroutines.
 	db.SetMaxOpenConns(1)
 
-	s := &Store{db: db}
+	s := &Store{db: db, rdb: db}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+
+	if dbPath != ":memory:" {
+		readDSN := dbPath + "?_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)"
+		rdb, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open sqlite reader pool: %w", err)
+		}
+		rdb.SetMaxOpenConns(4)
+		rdb.SetMaxIdleConns(4)
+		s.rdb = rdb
+	}
 	return s, nil
 }
 
-// Close closes the underlying database connection.
+// Close closes the underlying database connection pools.
 func (s *Store) Close() error {
-	return s.db.Close()
+	var firstErr error
+	if s.rdb != nil && s.rdb != s.db {
+		if err := s.rdb.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // DB exposes the raw *sql.DB for advanced testing.
@@ -355,7 +381,7 @@ func boolToInt(v bool) int {
 func (s *Store) GetSettings() (AppSettings, error) {
 	def := DefaultSettings()
 	var raw string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'app'`).Scan(&raw)
+	err := s.rdb.QueryRow(`SELECT value FROM settings WHERE key = 'app'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return def, nil
 	}
@@ -509,6 +535,18 @@ func (s *Store) UpdateServerStatus(id, status, lastErr string, syncTime int64) e
 	return err
 }
 
+// ResetStaleSyncing recovers any server left in last_status='syncing' after an unclean shutdown.
+func (s *Store) ResetStaleSyncing() error {
+	_, err := s.db.Exec(`
+		UPDATE servers
+		SET last_status = CASE WHEN last_sync_at > 0 THEN 'ok' ELSE 'idle' END,
+		    updated_at = ?
+		WHERE last_status = 'syncing'`,
+		time.Now().UTC().Unix(),
+	)
+	return err
+}
+
 func (s *Store) PinServerFingerprint(id, fingerprint string) error {
 	res, err := s.db.Exec(
 		`UPDATE servers SET pinned_fingerprint = ?, updated_at = ? WHERE id = ?`,
@@ -570,7 +608,7 @@ const serverSelectCols = `
 	last_sync_at, last_status, last_error, created_at, updated_at`
 
 func (s *Store) GetServer(id string) (Server, error) {
-	row := s.db.QueryRow(`SELECT `+serverSelectCols+` FROM servers WHERE id = ?`, id)
+	row := s.rdb.QueryRow(`SELECT `+serverSelectCols+` FROM servers WHERE id = ?`, id)
 	srv, err := scanServer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNotFound
@@ -583,12 +621,12 @@ func (s *Store) GetServer(id string) (Server, error) {
 		return Server{}, err
 	}
 	srv.Sources = sources
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM requests WHERE server_id = ?`, srv.ID).Scan(&srv.RequestCount)
+	_ = s.rdb.QueryRow(`SELECT COUNT(*) FROM requests WHERE server_id = ?`, srv.ID).Scan(&srv.RequestCount)
 	return srv, nil
 }
 
 func (s *Store) ListServers() ([]Server, error) {
-	rows, err := s.db.Query(`SELECT ` + serverSelectCols + ` FROM servers ORDER BY group_name, name, created_at`)
+	rows, err := s.rdb.Query(`SELECT ` + serverSelectCols + ` FROM servers ORDER BY group_name, name, created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +646,7 @@ func (s *Store) ListServers() ([]Server, error) {
 
 	// Attach counts & sources in two lightweight queries
 	counts := map[string]int64{}
-	cRows, err := s.db.Query(`SELECT server_id, COUNT(*) FROM requests GROUP BY server_id`)
+	cRows, err := s.rdb.Query(`SELECT server_id, COUNT(*) FROM requests GROUP BY server_id`)
 	if err == nil {
 		for cRows.Next() {
 			var sid string
@@ -722,9 +760,9 @@ func (s *Store) ListSources(serverID string) ([]LogSource, error) {
 	var err error
 	const q = `SELECT id, server_id, name, path, glob_pattern, exclude_paths, recursive, format_engine, format_preset, format_pattern, read_compressed, enabled, created_at, updated_at FROM log_sources`
 	if serverID != "" {
-		rows, err = s.db.Query(q+` WHERE server_id = ? ORDER BY created_at`, serverID)
+		rows, err = s.rdb.Query(q+` WHERE server_id = ? ORDER BY created_at`, serverID)
 	} else {
-		rows, err = s.db.Query(q + ` ORDER BY server_id, created_at`)
+		rows, err = s.rdb.Query(q + ` ORDER BY server_id, created_at`)
 	}
 	if err != nil {
 		return nil, err
@@ -758,7 +796,7 @@ func (s *Store) ListSources(serverID string) ([]LogSource, error) {
 func (s *Store) GetCursor(serverID, sourceID, remotePath string) (FileCursor, bool, error) {
 	var c FileCursor
 	var completed int
-	err := s.db.QueryRow(`
+	err := s.rdb.QueryRow(`
 		SELECT server_id, source_id, remote_path, inode, size, offset, mtime_unix, fingerprint, completed, updated_at
 		FROM file_cursors WHERE server_id = ? AND source_id = ? AND remote_path = ?`,
 		serverID, sourceID, remotePath,
@@ -799,6 +837,91 @@ func (s *Store) ResetCursors(serverID string) error {
 	return err
 }
 
+// HasCompletedArchive reports whether an identical compressed archive in the same
+// logical log stream has already been completely ingested (even if logrotate later
+// shifted its numeric filename, e.g. access.log.2.gz -> access.log.3.gz).
+func (s *Store) HasCompletedArchive(serverID, sourceID, remotePath string, size, mtimeUnix int64, inode uint64) (bool, error) {
+	if size <= 0 {
+		return false, nil
+	}
+	targetStream := NormalizeLogStreamPath(remotePath)
+	rows, err := s.rdb.Query(`
+		SELECT remote_path, inode, mtime_unix
+		FROM file_cursors
+		WHERE server_id = ? AND source_id = ? AND completed = 1 AND size = ?`,
+		serverID, sourceID, size,
+	)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var rPath string
+		var rInode uint64
+		var rMTime int64
+		if err := rows.Scan(&rPath, &rInode, &rMTime); err != nil {
+			return false, err
+		}
+		if NormalizeLogStreamPath(rPath) != targetStream {
+			continue
+		}
+		if inode > 0 && rInode > 0 && rInode == inode {
+			return true, nil
+		}
+		if mtimeUnix > 0 && rMTime == mtimeUnix {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// FindMatchingPlainCursor looks for a previously tracked plain-file cursor in the
+// same logical log stream whose leading fingerprint (and inode when available) matches
+// the current file. This prevents re-reading gigabytes when logrotate renames
+// access.log -> access.log.1 while preserving exact offset continuation for any tail lines.
+func (s *Store) FindMatchingPlainCursor(serverID, sourceID, remotePath string, inode uint64, size int64, fingerprint []byte) (FileCursor, bool, error) {
+	if len(fingerprint) == 0 || size <= 0 {
+		return FileCursor{}, false, nil
+	}
+	targetStream := NormalizeLogStreamPath(remotePath)
+	rows, err := s.rdb.Query(`
+		SELECT server_id, source_id, remote_path, inode, size, offset, mtime_unix, fingerprint, completed, updated_at
+		FROM file_cursors
+		WHERE server_id = ? AND source_id = ? AND completed = 0 AND offset > 0 AND offset <= ?`,
+		serverID, sourceID, size,
+	)
+	if err != nil {
+		return FileCursor{}, false, err
+	}
+	defer rows.Close()
+
+	var best FileCursor
+	found := false
+	for rows.Next() {
+		var c FileCursor
+		var completed int
+		if err := rows.Scan(&c.ServerID, &c.SourceID, &c.RemotePath, &c.Inode, &c.Size, &c.Offset, &c.MTimeUnix, &c.Fingerprint, &completed, &c.UpdatedAt); err != nil {
+			return FileCursor{}, false, err
+		}
+		if NormalizeLogStreamPath(c.RemotePath) != targetStream {
+			continue
+		}
+		if inode > 0 && c.Inode > 0 && c.Inode != inode {
+			continue
+		}
+		if len(c.Fingerprint) == 0 || !bytes.Equal(c.Fingerprint, fingerprint) {
+			continue
+		}
+		if !found || c.Offset > best.Offset {
+			c.Completed = completed != 0
+			best = c
+			found = true
+		}
+	}
+	return best, found, rows.Err()
+}
+
 // --- Sync Runs ---
 
 func (s *Store) RecordSyncRun(run SyncRun) (int64, error) {
@@ -828,9 +951,9 @@ func (s *Store) ListSyncRuns(serverID string, limit int) ([]SyncRun, error) {
 		       r.lines_parsed, r.lines_skipped, r.rows_inserted, r.status, r.error
 		FROM sync_runs r LEFT JOIN servers s ON r.server_id = s.id`
 	if serverID != "" {
-		rows, err = s.db.Query(base+` WHERE r.server_id = ? ORDER BY r.started_at DESC LIMIT ?`, serverID, limit)
+		rows, err = s.rdb.Query(base+` WHERE r.server_id = ? ORDER BY r.started_at DESC LIMIT ?`, serverID, limit)
 	} else {
-		rows, err = s.db.Query(base+` ORDER BY r.started_at DESC LIMIT ?`, limit)
+		rows, err = s.rdb.Query(base+` ORDER BY r.started_at DESC LIMIT ?`, limit)
 	}
 	if err != nil {
 		return nil, err

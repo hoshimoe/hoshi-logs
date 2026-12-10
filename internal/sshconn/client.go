@@ -129,13 +129,12 @@ func Dial(ctx context.Context, srv storage.Server, opts DialOptions) (*Connectio
 				Timeout:           opts.Timeout,
 			}
 			hopAddr := net.JoinHostPort(hopTarget.HostName, strconv.Itoa(hopTarget.Port))
-			var hopClient *ssh.Client
-			var err error
-			if prevClient == nil {
-				hopClient, err = dialContextSSH(ctx, "tcp", hopAddr, hopCfg, opts.Timeout)
-			} else {
-				hopClient, err = dialViaJump(prevClient, hopAddr, hopCfg)
-			}
+			hopClient, err := dialWithRetry(ctx, func() (*ssh.Client, error) {
+				if prevClient == nil {
+					return dialContextSSH(ctx, "tcp", hopAddr, hopCfg, opts.Timeout)
+				}
+				return dialViaJump(ctx, prevClient, hopAddr, hopCfg, opts.Timeout)
+			})
 			if err != nil {
 				_ = conn.Close()
 				return nil, fmt.Errorf("proxy jump %s: %w", hopAddr, err)
@@ -144,7 +143,9 @@ func Dial(ctx context.Context, srv storage.Server, opts DialOptions) (*Connectio
 			prevClient = hopClient
 		}
 
-		client, err := dialViaJump(prevClient, targetAddr, sshCfg)
+		client, err := dialWithRetry(ctx, func() (*ssh.Client, error) {
+			return dialViaJump(ctx, prevClient, targetAddr, sshCfg, opts.Timeout)
+		})
 		if err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -153,13 +154,62 @@ func Dial(ctx context.Context, srv storage.Server, opts DialOptions) (*Connectio
 		return conn, nil
 	}
 
-	client, err := dialContextSSH(ctx, "tcp", targetAddr, sshCfg, opts.Timeout)
+	client, err := dialWithRetry(ctx, func() (*ssh.Client, error) {
+		return dialContextSSH(ctx, "tcp", targetAddr, sshCfg, opts.Timeout)
+	})
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	conn.Client = client
 	return conn, nil
+}
+
+// dialWithRetry retries once after a short backoff on transient SSH handshake/EOF drops
+// (such as bastion MaxStartups bursts), while never retrying auth or host-key errors.
+func dialWithRetry(ctx context.Context, fn func() (*ssh.Client, error)) (*ssh.Client, error) {
+	client, err := fn()
+	if err == nil || !isRetryableDialError(err) || ctx.Err() != nil {
+		return client, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(1200 * time.Millisecond):
+	}
+	return fn()
+}
+
+func isRetryableDialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var unk *HostKeyUnknownError
+	var mis *HostKeyMismatchError
+	if errors.As(err, &unk) || errors.As(err, &mis) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, fatal := range []string{
+		"unable to authenticate",
+		"no supported methods remain",
+		"permission denied",
+		"host key",
+		"no such host",
+		"connection refused",
+	} {
+		if strings.Contains(msg, fatal) {
+			return false
+		}
+	}
+	return strings.Contains(msg, "handshake failed") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "forcibly closed") ||
+		strings.Contains(msg, "broken pipe")
 }
 
 func dialContextSSH(ctx context.Context, network, addr string, cfg *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
@@ -182,16 +232,22 @@ func dialContextSSH(ctx context.Context, network, addr string, cfg *ssh.ClientCo
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
-func dialViaJump(jump *ssh.Client, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+func dialViaJump(ctx context.Context, jump *ssh.Client, addr string, cfg *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
 	rawConn, err := jump.Dial("tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = rawConn.SetDeadline(deadline)
+	} else if timeout > 0 {
+		_ = rawConn.SetDeadline(time.Now().Add(timeout))
 	}
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, err
 	}
+	_ = rawConn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 

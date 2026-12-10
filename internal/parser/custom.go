@@ -83,6 +83,27 @@ func compileNginxCustom(pattern string) (*customParser, error) {
 	sb.WriteByte('^')
 
 	for i := 0; i < len(pattern); {
+		// Treat quoted composite request lines ("$request_method $uri $server_protocol" or
+		// "$request_method $request_uri $server_protocol") as a single quoted request capture,
+		// tolerating spaces in URIs, empty URIs ("GET  HTTP/1.1"), and trailing whitespace.
+		if pattern[i] == '"' {
+			matchedComposite := ""
+			for _, tpl := range []string{
+				`"$request_method $uri $server_protocol"`,
+				`"$request_method $request_uri $server_protocol"`,
+			} {
+				if strings.HasPrefix(pattern[i:], tpl) {
+					matchedComposite = tpl
+					break
+				}
+			}
+			if matchedComposite != "" {
+				sb.WriteString(`"([^"]*)"`)
+				fields = append(fields, "request")
+				i += len(matchedComposite)
+				continue
+			}
+		}
 		if pattern[i] == '$' && i+1 < len(pattern) && isVarStart(pattern[i+1]) {
 			start := i
 			j := i + 1

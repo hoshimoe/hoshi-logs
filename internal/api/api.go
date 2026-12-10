@@ -121,11 +121,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.geo != nil {
 		geoStatus = s.geo.Status()
 	}
+	syncActive, syncDone, syncTotal := s.syncer.SyncState()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"version":         s.version,
 		"server_count":    len(servers),
 		"tailing_servers": s.syncer.TailingServers(),
+		"sync_active":     syncActive,
+		"sync_done":       syncDone,
+		"sync_total":      syncTotal,
 		"geo":             geoStatus,
 	})
 }
@@ -162,14 +166,20 @@ func (s *Server) handleGeo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var total int64
+	var total, resolvedIPs int64
 	for _, c := range countries {
 		total += c.Count
+		resolvedIPs += c.UniqueIPs
 	}
+	privateReqs, _ := s.store.GeoPrivateRequests(f)
+	unresolvedIPs, _ := s.store.CountUnresolvedIPs()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"countries": countries,
-		"cities":    cities,
-		"total":     total,
+		"countries":        countries,
+		"cities":           cities,
+		"total":            total,
+		"private_requests": privateReqs,
+		"resolved_ips":     resolvedIPs,
+		"unresolved_ips":   unresolvedIPs,
 	})
 }
 
@@ -433,7 +443,7 @@ func (s *Server) handleSyncServer(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("reset") == "1" {
 		_ = s.store.ResetCursors(id)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
 	run := s.syncer.SyncServer(ctx, id, "manual")
 	writeJSON(w, http.StatusOK, run)
@@ -447,7 +457,11 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		trigger = "manual"
 	}
 	group := strings.TrimSpace(r.URL.Query().Get("group"))
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	if trigger == "focus" && s.syncer.ShouldSkipFocusSync(group) {
+		writeJSON(w, http.StatusOK, map[string]any{"runs": []storage.SyncRun{}, "trigger": trigger, "group": group, "skipped": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
 	runs := s.syncer.SyncGroup(ctx, group, trigger)
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "trigger": trigger, "group": group})

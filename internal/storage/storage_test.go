@@ -122,3 +122,142 @@ func TestMultiServerStorageAndFiltering(t *testing.T) {
 		t.Fatalf("GeoAggregate failed: %+v (%v)", geos, err)
 	}
 }
+
+func TestNormalizeLogStreamPath(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/var/log/nginx/access.log", "/var/log/nginx/access.log"},
+		{"/var/log/nginx/access.log.1", "/var/log/nginx/access.log"},
+		{"/var/log/nginx/access.log.14.gz", "/var/log/nginx/access.log"},
+		{"/var/log/nginx/access.log-20261210.gz", "/var/log/nginx/access.log"},
+		{"/var/log/nginx/access.log.2026-12-10.1.xz", "/var/log/nginx/access.log"},
+		{"/var/log/nginx/hoshi-id.access.log.3.gz", "/var/log/nginx/hoshi-id.access.log"},
+		{"/var/log/nginx/hoshiki.access.log.3.gz", "/var/log/nginx/hoshiki.access.log"},
+		{"/var/log/nginx/site-a/access.log.2.bz2", "/var/log/nginx/site-a/access.log"},
+		{"/var/log/nginx/site-b/access.log.2.bz2", "/var/log/nginx/site-b/access.log"},
+		{`C:\logs\site\access.log.5.gz`, "C:/logs/site/access.log"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeLogStreamPath(tc.in); got != tc.want {
+			t.Errorf("NormalizeLogStreamPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRotationDedupArchiveMatchingAndStaleReset(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "rotate.db")
+	st, err := New(dbPath)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := st.CreateServer(Server{
+		Name:      "edge-01",
+		Transport: TransportLocal,
+		Enabled:   true,
+		Sources:   []LogSource{{Name: "nginx", Path: "/var/log/nginx", Format: parser.FormatConfig{Engine: "auto"}, Enabled: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID := srv.Sources[0].ID
+
+	ts := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	baseRec := IngestRecord{
+		RemotePath: "/var/log/nginx/access.log",
+		LineOffset: 256,
+		RawLine:    `203.0.113.10 - - [10/Dec/2026:12:00:00 +0000] "GET / HTTP/1.1" 200 100 "-" "Mozilla/5.0"`,
+		Entry:      &parser.LogEntry{IP: "203.0.113.10", Timestamp: ts, Method: "GET", Path: "/", Status: 200, BodyBytes: 100},
+	}
+
+	if ins, err := st.InsertBatch(srv.ID, srcID, []IngestRecord{baseRec}); err != nil || ins != 1 {
+		t.Fatalf("initial insert = %d, %v", ins, err)
+	}
+
+	// Simulate logrotate renaming access.log -> access.log.1 -> access.log.2.gz -> access.log.14.gz
+	for _, rotatedPath := range []string{
+		"/var/log/nginx/access.log.1",
+		"/var/log/nginx/access.log.2.gz",
+		"/var/log/nginx/access.log.14.gz",
+		"/var/log/nginx/access.log-20261210.gz",
+	} {
+		rec := baseRec
+		rec.RemotePath = rotatedPath
+		if ins, err := st.InsertBatch(srv.ID, srcID, []IngestRecord{rec}); err != nil || ins != 0 {
+			t.Fatalf("rotated path %s inserted %d duplicate rows (%v)", rotatedPath, ins, err)
+		}
+	}
+
+	// Distinct virtual host log file with same offset/timestamp must NOT collide
+	otherVHost := baseRec
+	otherVHost.RemotePath = "/var/log/nginx/other.access.log.2.gz"
+	if ins, err := st.InsertBatch(srv.ID, srcID, []IngestRecord{otherVHost}); err != nil || ins != 1 {
+		t.Fatalf("distinct vhost stream should insert 1 row, got %d (%v)", ins, err)
+	}
+
+	// Completed archive recognition across numeric shift (.2.gz -> .3.gz)
+	if err := st.UpsertCursor(FileCursor{
+		ServerID:   srv.ID,
+		SourceID:   srcID,
+		RemotePath: "/var/log/nginx/access.log.2.gz",
+		Size:       48120,
+		Offset:     48120,
+		MTimeUnix:  1796900000,
+		Completed:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.HasCompletedArchive(srv.ID, srcID, "/var/log/nginx/access.log.3.gz", 48120, 1796900000, 0); err != nil || !ok {
+		t.Fatalf("expected shifted archive .3.gz to match completed .2.gz, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := st.HasCompletedArchive(srv.ID, srcID, "/var/log/nginx/other.access.log.3.gz", 48120, 1796900000, 0); err != nil || ok {
+		t.Fatalf("different vhost stream must not match completed archive, got ok=%v err=%v", ok, err)
+	}
+
+	// Plain-file rotation cursor matching by fingerprint (access.log -> access.log.1)
+	fp := []byte("203.0.113.10 - - [10/Dec/2026:12:00:00 +0000] \"GET / HTTP/1.1\"")
+	if err := st.UpsertCursor(FileCursor{
+		ServerID:    srv.ID,
+		SourceID:    srcID,
+		RemotePath:  "/var/log/nginx/access.log",
+		Inode:       9001,
+		Size:        10240,
+		Offset:      10240,
+		MTimeUnix:   1796900100,
+		Fingerprint: fp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	matched, ok, err := st.FindMatchingPlainCursor(srv.ID, srcID, "/var/log/nginx/access.log.1", 9001, 10500, fp)
+	if err != nil || !ok || matched.Offset != 10240 {
+		t.Fatalf("expected plain rotated cursor match with offset 10240, got ok=%v cur=%+v err=%v", ok, matched, err)
+	}
+
+	// ResetStaleSyncing recovers syncing -> ok (when last_sync_at > 0)
+	if err := st.UpdateServerStatus(srv.ID, "syncing", "", 1796900200); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetStaleSyncing(); err != nil {
+		t.Fatal(err)
+	}
+	gotSrv, err := st.GetServer(srv.ID)
+	if err != nil || gotSrv.LastStatus != "ok" {
+		t.Fatalf("expected ResetStaleSyncing to restore 'ok', got %q (%v)", gotSrv.LastStatus, err)
+	}
+
+	// Stats earliest/latest and unresolved IP count
+	stats, err := st.Stats(QueryFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CorpusEarliestUnix != ts.Unix() || stats.RangeEarliestUnix != ts.Unix() || stats.RangeLatestUnix != ts.Unix() {
+		t.Fatalf("unexpected date span in stats: %+v", stats)
+	}
+	unresolved, err := st.CountUnresolvedIPs()
+	if err != nil || unresolved != 1 {
+		t.Fatalf("CountUnresolvedIPs = %d, %v (want 1)", unresolved, err)
+	}
+}

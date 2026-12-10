@@ -37,8 +37,16 @@ type Event struct {
 	RowsInserted int    `json:"rows_inserted,omitempty"`
 	BytesRead    int64  `json:"bytes_read,omitempty"`
 	Error        string `json:"error,omitempty"`
+	SyncActive   int    `json:"sync_active,omitempty"`
+	SyncDone     int    `json:"sync_done,omitempty"`
+	SyncTotal    int    `json:"sync_total,omitempty"`
 	Timestamp    int64  `json:"ts_unix"`
 }
+
+const (
+	maxConcurrentSyncs = 4
+	focusSyncCooldown  = 45 * time.Second
+)
 
 // Manager coordinates syncing, live tailing, polling, ephemeral credentials, and SSE fanout.
 type Manager struct {
@@ -49,9 +57,13 @@ type Manager struct {
 	credMu sync.RWMutex
 	creds  map[string]sshconn.Credentials
 
-	// Active sync guard per server so concurrent syncs don't overlap.
-	syncMu  sync.Mutex
-	syncing map[string]bool
+	// Active sync guard & batch progress tracking so concurrent syncs don't overlap.
+	syncMu            sync.Mutex
+	syncing           map[string]bool
+	queued            map[string]bool
+	batchTotal        int
+	batchDone         int
+	lastBatchFinished map[string]time.Time
 
 	// Active live tail cancellations per server.
 	tailMu sync.Mutex
@@ -65,17 +77,50 @@ type Manager struct {
 	baseCtx context.Context
 }
 
-// New creates a new sync Manager.
+// New creates a new sync Manager and clears any stale syncing status left by an unclean exit.
 func New(ctx context.Context, store *storage.Store, geoResolver *geo.Resolver) *Manager {
-	return &Manager{
-		store:   store,
-		geo:     geoResolver,
-		creds:   map[string]sshconn.Credentials{},
-		syncing: map[string]bool{},
-		tails:   map[string]context.CancelFunc{},
-		subs:    map[int]chan Event{},
-		baseCtx: ctx,
+	if store != nil {
+		_ = store.ResetStaleSyncing()
 	}
+	return &Manager{
+		store:             store,
+		geo:               geoResolver,
+		creds:             map[string]sshconn.Credentials{},
+		syncing:           map[string]bool{},
+		queued:            map[string]bool{},
+		lastBatchFinished: map[string]time.Time{},
+		tails:             map[string]context.CancelFunc{},
+		subs:              map[int]chan Event{},
+		baseCtx:           ctx,
+	}
+}
+
+// SyncState reports the live count of active/queued syncs and current batch progress.
+func (m *Manager) SyncState() (active, done, total int) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	return len(m.syncing) + len(m.queued), m.batchDone, m.batchTotal
+}
+
+// ShouldSkipFocusSync coalesces redundant window-focus syncs when a sync is already
+// active or a matching batch completed recently.
+func (m *Manager) ShouldSkipFocusSync(group string) bool {
+	group = strings.TrimSpace(group)
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	if len(m.syncing) > 0 || len(m.queued) > 0 {
+		return true
+	}
+	now := time.Now()
+	if t, ok := m.lastBatchFinished[""]; ok && now.Sub(t) < focusSyncCooldown {
+		return true
+	}
+	if group != "" {
+		if t, ok := m.lastBatchFinished[group]; ok && now.Sub(t) < focusSyncCooldown {
+			return true
+		}
+	}
+	return false
 }
 
 // SetCredentials stores ephemeral SSH password/passphrase in RAM for serverID.
@@ -148,18 +193,21 @@ func (m *Manager) SyncAll(ctx context.Context, trigger string) []storage.SyncRun
 	return m.SyncGroup(ctx, "", trigger)
 }
 
-// SyncGroup runs incremental sync concurrently across enabled servers matching group.
+// SyncGroup runs incremental sync with bounded concurrency across enabled servers matching group.
 // Empty group syncs all enabled servers; "__ungrouped__" syncs ungrouped enabled servers.
 func (m *Manager) SyncGroup(ctx context.Context, group, trigger string) []storage.SyncRun {
+	group = strings.TrimSpace(group)
+	if trigger == "focus" && m.ShouldSkipFocusSync(group) {
+		return nil
+	}
+
 	servers, err := m.store.ListServers()
 	if err != nil {
 		log.Printf("syncer: list servers: %v", err)
 		return nil
 	}
-	group = strings.TrimSpace(group)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var results []storage.SyncRun
+
+	var candidates []storage.Server
 	for _, srv := range servers {
 		if !srv.Enabled {
 			continue
@@ -174,21 +222,99 @@ func (m *Manager) SyncGroup(ctx context.Context, group, trigger string) []storag
 				continue
 			}
 		}
+		candidates = append(candidates, srv)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	// Register queued targets atomically so overlapping triggers skip already-active servers cleanly.
+	m.syncMu.Lock()
+	var toRun []storage.Server
+	for _, srv := range candidates {
+		if m.syncing[srv.ID] || m.queued[srv.ID] {
+			continue
+		}
+		toRun = append(toRun, srv)
+	}
+	if len(toRun) == 0 {
+		m.syncMu.Unlock()
+		return nil
+	}
+	if len(m.syncing) == 0 && len(m.queued) == 0 {
+		m.batchDone = 0
+		m.batchTotal = 0
+	}
+	for _, srv := range toRun {
+		m.queued[srv.ID] = true
+	}
+	m.batchTotal += len(toRun)
+	m.syncMu.Unlock()
+
+	sem := make(chan struct{}, maxConcurrentSyncs)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var results []storage.SyncRun
+	for _, srv := range toRun {
 		wg.Add(1)
 		go func(s storage.Server) {
 			defer wg.Done()
-			run := m.SyncServer(ctx, s.ID, trigger)
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				m.cancelQueuedServer(s.ID)
+				return
+			}
+			run := m.syncServerInternal(ctx, s.ID, trigger, true)
 			mu.Lock()
 			results = append(results, run)
 			mu.Unlock()
 		}(srv)
 	}
 	wg.Wait()
+
+	m.syncMu.Lock()
+	m.lastBatchFinished[group] = time.Now()
+	m.syncMu.Unlock()
 	return results
+}
+
+func (m *Manager) cancelQueuedServer(serverID string) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	if m.queued[serverID] {
+		delete(m.queued, serverID)
+		m.batchDone++
+		if len(m.syncing) == 0 && len(m.queued) == 0 {
+			m.batchTotal = 0
+			m.batchDone = 0
+		}
+	}
+}
+
+func (m *Manager) completeSyncSlot(serverID string) (active, done, total int) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	delete(m.syncing, serverID)
+	delete(m.queued, serverID)
+	m.batchDone++
+	done = m.batchDone
+	total = m.batchTotal
+	active = len(m.syncing) + len(m.queued)
+	if active == 0 {
+		m.batchTotal = 0
+		m.batchDone = 0
+	}
+	return active, done, total
 }
 
 // SyncServer performs incremental ingestion across all enabled log sources of serverID.
 func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) storage.SyncRun {
+	return m.syncServerInternal(ctx, serverID, trigger, false)
+}
+
+func (m *Manager) syncServerInternal(ctx context.Context, serverID, trigger string, preQueued bool) storage.SyncRun {
 	started := time.Now().UTC().Unix()
 	run := storage.SyncRun{
 		ServerID:  serverID,
@@ -199,6 +325,9 @@ func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) stor
 
 	srv, err := m.store.GetServer(serverID)
 	if err != nil {
+		if preQueued {
+			m.cancelQueuedServer(serverID)
+		}
 		run.Status = "error"
 		run.Error = err.Error()
 		run.FinishedAt = time.Now().UTC().Unix()
@@ -208,22 +337,59 @@ func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) stor
 
 	m.syncMu.Lock()
 	if m.syncing[serverID] {
+		if preQueued {
+			delete(m.queued, serverID)
+			m.batchDone++
+			if len(m.syncing) == 0 && len(m.queued) == 0 {
+				m.batchTotal = 0
+				m.batchDone = 0
+			}
+		}
 		m.syncMu.Unlock()
 		run.Status = "error"
 		run.Error = "sync already in progress for this server"
 		run.FinishedAt = time.Now().UTC().Unix()
 		return run
 	}
+	if preQueued {
+		delete(m.queued, serverID)
+	} else {
+		if len(m.syncing) == 0 && len(m.queued) == 0 {
+			m.batchDone = 0
+			m.batchTotal = 0
+		}
+		m.batchTotal++
+	}
 	m.syncing[serverID] = true
+	startActive := len(m.syncing) + len(m.queued)
+	startDone := m.batchDone
+	startTotal := m.batchTotal
 	m.syncMu.Unlock()
+
+	slotReleased := false
+	releaseSlot := func() (int, int, int) {
+		if slotReleased {
+			return m.SyncState()
+		}
+		slotReleased = true
+		return m.completeSyncSlot(serverID)
+	}
 	defer func() {
-		m.syncMu.Lock()
-		delete(m.syncing, serverID)
-		m.syncMu.Unlock()
+		if !slotReleased {
+			releaseSlot()
+		}
 	}()
 
 	_ = m.store.UpdateServerStatus(serverID, "syncing", "", 0)
-	m.emit(Event{Type: "sync_started", ServerID: srv.ID, ServerName: srv.Name, Status: "syncing"})
+	m.emit(Event{
+		Type:       "sync_started",
+		ServerID:   srv.ID,
+		ServerName: srv.Name,
+		Status:     "syncing",
+		SyncActive: startActive,
+		SyncDone:   startDone,
+		SyncTotal:  startTotal,
+	})
 
 	// Open transport (SSH or Local)
 	var logFS sshconn.LogFS
@@ -233,12 +399,12 @@ func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) stor
 	} else {
 		sshConn, err = sshconn.Dial(ctx, srv, m.DialOptions(srv.ID, nil))
 		if err != nil {
-			return m.finishSyncError(srv, run, err)
+			return m.finishSyncError(srv, run, err, releaseSlot)
 		}
 		defer sshConn.Close()
 		logFS, err = sshConn.OpenLogFS(srv.ReadMode, srv.UseSudo)
 		if err != nil {
-			return m.finishSyncError(srv, run, err)
+			return m.finishSyncError(srv, run, err, releaseSlot)
 		}
 		defer logFS.Close()
 	}
@@ -280,6 +446,7 @@ func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) stor
 	if run.RowsInserted > 0 && m.geo != nil {
 		m.geo.Trigger()
 	}
+	finActive, finDone, finTotal := releaseSlot()
 	m.emit(Event{
 		Type:         "sync_finished",
 		ServerID:     srv.ID,
@@ -288,22 +455,29 @@ func (m *Manager) SyncServer(ctx context.Context, serverID, trigger string) stor
 		RowsInserted: run.RowsInserted,
 		BytesRead:    run.BytesRead,
 		Error:        run.Error,
+		SyncActive:   finActive,
+		SyncDone:     finDone,
+		SyncTotal:    finTotal,
 	})
 	return run
 }
 
-func (m *Manager) finishSyncError(srv storage.Server, run storage.SyncRun, err error) storage.SyncRun {
+func (m *Manager) finishSyncError(srv storage.Server, run storage.SyncRun, err error, releaseSlot func() (int, int, int)) storage.SyncRun {
 	run.Status = "error"
 	run.Error = err.Error()
 	run.FinishedAt = time.Now().UTC().Unix()
 	_ = m.store.UpdateServerStatus(srv.ID, "error", err.Error(), run.FinishedAt)
 	_, _ = m.store.RecordSyncRun(run)
+	finActive, finDone, finTotal := releaseSlot()
 	m.emit(Event{
 		Type:       "sync_finished",
 		ServerID:   srv.ID,
 		ServerName: srv.Name,
 		Status:     "error",
 		Error:      err.Error(),
+		SyncActive: finActive,
+		SyncDone:   finDone,
+		SyncTotal:  finTotal,
 	})
 	return run
 }
@@ -353,9 +527,24 @@ func (m *Manager) syncSource(
 			}
 			targets = append(targets, e)
 		}
-		// Process older/compressed rotated logs first, active log last
+		// Process older/compressed/rotated logs first, active log last so rotated files
+		// (e.g. access.log -> access.log.1, .2.gz -> .3.gz) can inherit prior cursors
+		// before the active path cursor is overwritten.
 		sort.Slice(targets, func(i, j int) bool {
-			return targets[i].MTimeUnix < targets[j].MTimeUnix
+			if targets[i].MTimeUnix != targets[j].MTimeUnix {
+				return targets[i].MTimeUnix < targets[j].MTimeUnix
+			}
+			ci := compressedExt(targets[i].Path) != ""
+			cj := compressedExt(targets[j].Path) != ""
+			if ci != cj {
+				return ci
+			}
+			ri := isRotatedPath(targets[i].Path)
+			rj := isRotatedPath(targets[j].Path)
+			if ri != rj {
+				return ri
+			}
+			return targets[i].Path > targets[j].Path
 		})
 	} else {
 		targets = []sshconn.FileMeta{meta}
@@ -395,12 +584,30 @@ func (m *Manager) syncFile(
 
 	// Compressed rotated archive (.gz / .bz2 / .xz)
 	if compKind := compressedExt(tf.Path); compKind != "" {
-		if !src.ReadCompressed {
+		if !src.ReadCompressed || tf.Size == 0 {
 			return 0, 0, 0, 0, nil
 		}
-		if hasPrev && prev.Completed && prev.Size == tf.Size && (tf.Inode == 0 || prev.Inode == tf.Inode) {
+		if hasPrev && prev.Completed && prev.Size == tf.Size &&
+			(tf.Inode == 0 || prev.Inode == 0 || prev.Inode == tf.Inode) &&
+			(tf.MTimeUnix == 0 || prev.MTimeUnix == 0 || prev.MTimeUnix == tf.MTimeUnix) {
 			return 0, 0, 0, 0, nil
 		}
+		// Recognize shifted archives after logrotate (e.g. access.log.2.gz -> access.log.3.gz)
+		// by matching an already-completed archive cursor in the same logical stream with exact size + mtime/inode.
+		if alreadyDone, aerr := m.store.HasCompletedArchive(srv.ID, src.ID, tf.Path, tf.Size, tf.MTimeUnix, tf.Inode); aerr == nil && alreadyDone {
+			_ = m.store.UpsertCursor(storage.FileCursor{
+				ServerID:   srv.ID,
+				SourceID:   src.ID,
+				RemotePath: tf.Path,
+				Inode:      tf.Inode,
+				Size:       tf.Size,
+				Offset:     tf.Size,
+				MTimeUnix:  tf.MTimeUnix,
+				Completed:  true,
+			})
+			return 0, 0, 0, 0, nil
+		}
+
 		rc, err := openWithFallback(fs, sshConn, srv, tf.Path, 0)
 		if err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("open archive %s: %w", tf.Path, err)
@@ -430,6 +637,29 @@ func (m *Manager) syncFile(
 		return tf.Size, lp, ls, ri, nil
 	}
 
+	// Fast path: skip empty plain files without an extra remote ReadHead round-trip.
+	if tf.Size == 0 {
+		if !hasPrev || prev.Size != 0 || prev.Offset != 0 || prev.MTimeUnix != tf.MTimeUnix {
+			_ = m.store.UpsertCursor(storage.FileCursor{
+				ServerID:   srv.ID,
+				SourceID:   src.ID,
+				RemotePath: tf.Path,
+				Inode:      tf.Inode,
+				Size:       0,
+				Offset:     0,
+				MTimeUnix:  tf.MTimeUnix,
+			})
+		}
+		return 0, 0, 0, 0, nil
+	}
+
+	// Fast path: unchanged plain file (identical size, mtime, inode, and already fully read).
+	// Skips remote ReadHead completely so no-op incremental syncs finish in 1 RTT.
+	if hasPrev && prev.Size == tf.Size && prev.MTimeUnix == tf.MTimeUnix && prev.Offset >= tf.Size &&
+		(tf.Inode == 0 || prev.Inode == 0 || prev.Inode == tf.Inode) {
+		return 0, 0, 0, 0, nil
+	}
+
 	// Plain active/rotated file: read leading fingerprint to detect rotation/copytruncate
 	fp, err := readHeadWithFallback(fs, sshConn, srv, tf.Path, storage.FingerprintSize)
 	if err != nil {
@@ -437,17 +667,30 @@ func (m *Manager) syncFile(
 	}
 
 	var startOffset int64
+	rotated := false
 	switch {
 	case !hasPrev:
 		startOffset = 0
+		rotated = true
 	case tf.Inode != 0 && prev.Inode != 0 && prev.Inode != tf.Inode:
 		startOffset = 0 // inode changed (logrotate)
+		rotated = true
 	case tf.Size < prev.Offset:
 		startOffset = 0 // truncated (copytruncate)
+		rotated = true
 	case len(prev.Fingerprint) > 0 && !bytes.Equal(prev.Fingerprint, fp):
 		startOffset = 0 // head rewritten / inode reused
+		rotated = true
 	default:
 		startOffset = prev.Offset
+	}
+
+	// If a plain file rotated to a new filename (e.g. access.log -> access.log.1),
+	// inherit the already-ingested offset from the matching stream cursor instead of re-reading from 0.
+	if rotated && len(fp) > 0 {
+		if matched, ok, merr := m.store.FindMatchingPlainCursor(srv.ID, src.ID, tf.Path, tf.Inode, tf.Size, fp); merr == nil && ok {
+			startOffset = matched.Offset
+		}
 	}
 
 	if startOffset >= tf.Size {
@@ -878,6 +1121,11 @@ func discoverDirFiles(ctx context.Context, fs sshconn.LogFS, rootPath string, re
 		}
 	}
 	return files, nil
+}
+
+func isRotatedPath(p string) bool {
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+	return storage.NormalizeLogStreamPath(cleaned) != cleaned
 }
 
 func compressedExt(p string) string {

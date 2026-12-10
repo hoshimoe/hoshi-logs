@@ -161,15 +161,34 @@ func normalizeVHost(v string) string {
 }
 
 func parseRequestLine(entry *LogEntry, request string) {
-	parts := strings.Fields(request)
-	if len(parts) >= 1 {
-		entry.Method = parts[0]
+	req := strings.TrimSpace(request)
+	if req == "" || req == "-" {
+		return
 	}
-	if len(parts) >= 2 {
-		splitPathQuery(entry, parts[1])
+	parts := strings.Fields(req)
+	if len(parts) == 0 {
+		return
 	}
-	if len(parts) >= 3 {
-		entry.Protocol = parts[2]
+	entry.Method = parts[0]
+	if len(parts) == 1 {
+		return
+	}
+	if len(parts) == 2 {
+		// Handle malformed requests with an empty URI like "GET  HTTP/1.1" vs HTTP/0.9 "GET /path".
+		if strings.HasPrefix(strings.ToUpper(parts[1]), "HTTP/") {
+			entry.Protocol = parts[1]
+		} else {
+			splitPathQuery(entry, parts[1])
+		}
+		return
+	}
+	// Preserve spaces inside URIs (e.g. "GET /nice ports,/Trinity.txt.bak HTTP/1.0").
+	last := parts[len(parts)-1]
+	if strings.HasPrefix(strings.ToUpper(last), "HTTP/") {
+		entry.Protocol = last
+		splitPathQuery(entry, strings.Join(parts[1:len(parts)-1], " "))
+	} else {
+		splitPathQuery(entry, strings.Join(parts[1:], " "))
 	}
 }
 

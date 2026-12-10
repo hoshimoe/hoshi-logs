@@ -30,9 +30,12 @@
       q: '', ip: '', path: '', vhost: '', status: '', client_type: '', network: '', country: '',
     },
     stats: null,
-    geo: { countries: [], cities: [], total: 0 },
+    geo: { countries: [], cities: [], total: 0, private_requests: 0, resolved_ips: 0, unresolved_ips: 0 },
     settings: { sync_on_focus: true },
     syncingAll: false,
+    syncActive: 0,
+    syncDone: 0,
+    syncTotal: 0,
     lastFocusSyncAt: 0,
     heroGlobe: null,
     expandedGlobe: null,
@@ -187,11 +190,53 @@
     dl.innerHTML = names.map((g) => `<option value="${escapeHtml(g)}"></option>`).join('');
   }
 
+  function fmtDateSpan(earliestUnix, latestUnix) {
+    if (!earliestUnix || !latestUnix || earliestUnix <= 0 || latestUnix <= 0) return '';
+    const d1 = new Date(earliestUnix * 1000);
+    const d2 = new Date(latestUnix * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const y1 = d1.getFullYear(), m1 = pad(d1.getMonth() + 1), day1 = pad(d1.getDate());
+    const y2 = d2.getFullYear(), m2 = pad(d2.getMonth() + 1), day2 = pad(d2.getDate());
+    if (y1 === y2 && m1 === m2 && day1 === day2) {
+      return `${y1}-${m1}-${day1} ${pad(d1.getHours())}:${pad(d1.getMinutes())} ~ ${pad(d2.getHours())}:${pad(d2.getMinutes())}`;
+    }
+    if (y1 === y2) {
+      return `${y1}-${m1}-${day1} ~ ${m2}-${day2}`;
+    }
+    return `${y1}-${m1}-${day1} ~ ${y2}-${m2}-${day2}`;
+  }
+
+  function formatGlobeMetaSummary() {
+    const countries = state.geo.countries || [];
+    if (countries.length === 0) return window.I18N.t('empty.noData');
+    const base = `${countries.length} ${window.I18N.t('kpi.subCountries')}`;
+    const totalReqs = (state.stats && state.stats.total_requests) || 0;
+    const geoReqs = state.geo.total || 0;
+    const privateReqs = state.geo.private_requests || 0;
+    const publicReqs = Math.max(geoReqs, totalReqs - privateReqs);
+    const pendingIPs = state.geo.unresolved_ips || 0;
+    if (publicReqs > 0 && geoReqs < publicReqs) {
+      const pct = Math.min(100, (geoReqs / publicReqs) * 100).toFixed(1);
+      if (pendingIPs > 0) {
+        return `${base} · ${pct}% ${window.I18N.t('globe.located')} · ${window.I18N.t('globe.resolving')} (${fmtNum(pendingIPs)} IP)`;
+      }
+      return `${base} · ${fmtNum(geoReqs)} reqs (${pct}%)`;
+    }
+    return `${base} · ${fmtNum(geoReqs)} reqs`;
+  }
+
   function updateSyncStatusIndicator() {
     const ind = document.getElementById('sse-indicator');
     const lbl = document.getElementById('sse-label');
     if (!ind || !lbl) return;
     ind.classList.remove('offline', 'streaming', 'syncing', 'manual');
+
+    const syncBtn = document.getElementById('btn-sync-all');
+    const isSyncing = Boolean(state.syncingAll) || state.syncActive > 0;
+    if (syncBtn) {
+      syncBtn.classList.toggle('is-syncing', isSyncing);
+      syncBtn.disabled = isSyncing;
+    }
 
     if (!state.sseConnected) {
       ind.classList.add('offline');
@@ -199,12 +244,16 @@
       ind.title = '與本機 hoshi-logs 服務中斷連線';
       return;
     }
-    const syncBtn = document.getElementById('btn-sync-all');
-    if (syncBtn) syncBtn.classList.toggle('is-syncing', Boolean(state.syncingAll));
-    if (state.syncingAll) {
+    if (isSyncing) {
       ind.classList.add('syncing');
-      lbl.textContent = window.I18N.t('action.syncing');
-      ind.title = '正在透過 SSH 拉取增量日誌...';
+      if (state.syncTotal > 1) {
+        const done = Math.min(state.syncDone, state.syncTotal);
+        lbl.textContent = `${window.I18N.t('action.syncingProgress')} ${done}/${state.syncTotal}`;
+        ind.title = `正在透過 SSH 拉取增量日誌（已完成 ${done}/${state.syncTotal} 台伺服器）`;
+      } else {
+        lbl.textContent = window.I18N.t('action.syncing');
+        ind.title = '正在透過 SSH 拉取增量日誌...';
+      }
       return;
     }
     const tailing = state.servers.filter((s) => s.tailing);
@@ -553,10 +602,9 @@
   }
 
   function updateExpandedGlobeSummary() {
-    const countries = state.geo.countries || [];
     const el = document.getElementById('expanded-globe-summary');
     if (el) {
-      el.textContent = `${countries.length} ${window.I18N.t('kpi.subCountries')} · ${fmtNum(state.geo.total)} reqs`;
+      el.textContent = formatGlobeMetaSummary();
     }
   }
 
@@ -939,6 +987,9 @@
         countries: (geo && geo.countries) || [],
         cities: (geo && geo.cities) || [],
         total: (geo && geo.total) || 0,
+        private_requests: (geo && geo.private_requests) || 0,
+        resolved_ips: (geo && geo.resolved_ips) || 0,
+        unresolved_ips: (geo && geo.unresolved_ips) || 0,
       };
       renderOverview(stats);
       renderAttribution(stats);
@@ -953,9 +1004,11 @@
     const cities = state.geo.cities || [];
     const meta = document.getElementById('hero-globe-meta');
     if (meta) {
-      meta.textContent = countries.length > 0
-        ? `${countries.length} ${window.I18N.t('kpi.subCountries')} · ${fmtNum(state.geo.total)} reqs`
-        : window.I18N.t('empty.noData');
+      meta.textContent = formatGlobeMetaSummary();
+      const priv = state.geo.private_requests || 0;
+      meta.title = priv > 0
+        ? `Public geolocated: ${fmtNum(state.geo.total)} reqs · Private/LAN: ${fmtNum(priv)} reqs`
+        : '';
     }
     if (state.heroGlobe) {
       state.heroGlobe.setData(countries, cities);
@@ -1006,8 +1059,10 @@
     const activeSrvs = (s.by_server || []).length;
     const resolvedCountries = (state.geo.countries || []).length;
 
+    const spanText = fmtDateSpan(s.range_earliest_unix, s.range_latest_unix);
     document.getElementById('hero-total-requests').textContent = fmtNum(s.total_requests);
-    document.getElementById('hero-total-sub').textContent = `${activeSrvs} ${window.I18N.t('kpi.subServers')} · ${resolvedCountries} ${window.I18N.t('kpi.subCountries')}`;
+    document.getElementById('hero-total-sub').textContent =
+      `${activeSrvs} ${window.I18N.t('kpi.subServers')} · ${resolvedCountries} ${window.I18N.t('kpi.subCountries')}${spanText ? ` · ${spanText}` : ''}`;
 
     const kpiHost = document.getElementById('kpi-grid');
     kpiHost.innerHTML = `
@@ -1216,26 +1271,25 @@
   }
 
   async function triggerSyncAll(trigger = 'manual') {
-    if (state.syncingAll) return;
+    if (state.syncingAll || state.syncActive > 0) return;
     if (trigger === 'focus') {
       if (state.settings.sync_on_focus === false) return;
       if (!state.servers.some((s) => s.enabled)) return;
-      if (Date.now() - state.lastFocusSyncAt < 15000) return;
+      if (Date.now() - state.lastFocusSyncAt < 60000) return;
     }
 
     state.syncingAll = true;
     updateSyncStatusIndicator();
-    const btn = document.getElementById('btn-sync-all');
-    const lbl = btn ? btn.querySelector('.btn-label') : null;
-    if (btn) btn.disabled = true;
-    if (lbl) lbl.textContent = window.I18N.t('action.syncing');
 
     try {
       const res = await request(`/api/sync/all?trigger=${encodeURIComponent(trigger)}`, { method: 'POST' });
+      state.lastFocusSyncAt = Date.now();
+      if (res && res.skipped) {
+        return;
+      }
       const runs = res.runs || [];
       const inserted = runs.reduce((a, r) => a + (r.rows_inserted || 0), 0);
       const errs = runs.filter((r) => r.status !== 'ok').length;
-      state.lastFocusSyncAt = Date.now();
       if (trigger === 'manual') {
         toast(`Synced ${runs.length} server(s): +${fmtNum(inserted)} rows${errs ? ` (${errs} error)` : ''}`, errs ? 'error' : 'ok');
         await reloadAll();
@@ -1250,8 +1304,6 @@
     } finally {
       state.syncingAll = false;
       updateSyncStatusIndicator();
-      if (btn) btn.disabled = false;
-      if (lbl) lbl.textContent = window.I18N.t('action.syncNow');
     }
   }
 
@@ -1301,6 +1353,21 @@
   function connectSSE() {
     const es = new EventSource('/api/events/stream');
     let refreshTimer = null;
+    let pendingDataRefresh = false;
+
+    const scheduleRefresh = (heavy, delayMs) => {
+      if (heavy) pendingDataRefresh = true;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        const doHeavy = pendingDataRefresh;
+        pendingDataRefresh = false;
+        if (doHeavy || state.tab === 'servers') {
+          reloadAll();
+        } else {
+          loadServers();
+        }
+      }, delayMs);
+    };
 
     es.onopen = () => {
       state.sseConnected = true;
@@ -1313,9 +1380,27 @@
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (['sync_finished', 'tail_batch', 'tail_started', 'tail_stopped'].includes(msg.type)) {
-          clearTimeout(refreshTimer);
-          refreshTimer = setTimeout(() => { reloadAll(); }, 500);
+        if (msg.type === 'sync_started' || msg.type === 'sync_finished') {
+          state.syncActive = msg.sync_active || 0;
+          state.syncDone = msg.sync_done || 0;
+          state.syncTotal = msg.sync_total || 0;
+          if (msg.type === 'sync_finished' && state.syncActive === 0) {
+            state.lastFocusSyncAt = Date.now();
+          }
+          updateSyncStatusIndicator();
+        }
+        if (msg.type === 'sync_finished') {
+          const inserted = msg.rows_inserted || 0;
+          if (state.syncActive > 0) {
+            // While a multi-server batch is still running, avoid hammering full-table analytics on 0-row hosts.
+            if (inserted > 0) scheduleRefresh(true, 2200);
+          } else {
+            scheduleRefresh(inserted > 0, 450);
+          }
+        } else if (msg.type === 'tail_batch') {
+          scheduleRefresh(true, 800);
+        } else if (msg.type === 'tail_started' || msg.type === 'tail_stopped') {
+          scheduleRefresh(false, 300);
         }
       } catch (_) {}
     };
@@ -1672,6 +1757,14 @@
     try {
       const h = await request('/api/health');
       document.getElementById('app-version').textContent = h.version || 'dev';
+      if (typeof h.sync_active === 'number') {
+        state.syncActive = h.sync_active;
+        state.syncDone = h.sync_done || 0;
+        state.syncTotal = h.sync_total || 0;
+        if (state.syncActive > 0) {
+          state.lastFocusSyncAt = Date.now();
+        }
+      }
     } catch (_) {}
     await loadSettings(false);
     const initialTab = location.hash.replace(/^#/, '');

@@ -124,10 +124,13 @@ type TimeBucket struct {
 
 // StatsResult aggregates multi-server request analytics & attribution.
 type StatsResult struct {
-	TotalRequests    int64             `json:"total_requests"`
-	CorpusTotal      int64             `json:"corpus_total"`
-	CorpusLatestUnix int64             `json:"corpus_latest_unix"`
-	UniqueIPs        int64             `json:"unique_ips"`
+	TotalRequests      int64             `json:"total_requests"`
+	CorpusTotal        int64             `json:"corpus_total"`
+	CorpusEarliestUnix int64             `json:"corpus_earliest_unix"`
+	CorpusLatestUnix   int64             `json:"corpus_latest_unix"`
+	RangeEarliestUnix  int64             `json:"range_earliest_unix"`
+	RangeLatestUnix    int64             `json:"range_latest_unix"`
+	UniqueIPs          int64             `json:"unique_ips"`
 	TotalBytes       int64             `json:"total_bytes"`
 	ErrorCount       int64             `json:"error_count"`
 	BotCount         int64             `json:"bot_count"`
@@ -220,11 +223,22 @@ func (s *Store) UpsertIPIntel(entry geo.Intel) error {
 	return err
 }
 
+// CountUnresolvedIPs returns the count of distinct non-empty client IPs not yet in ip_intel.
+func (s *Store) CountUnresolvedIPs() (int64, error) {
+	var count int64
+	err := s.rdb.QueryRow(`
+		SELECT COUNT(DISTINCT r.ip)
+		FROM requests r
+		LEFT JOIN ip_intel g ON r.ip = g.ip
+		WHERE g.ip IS NULL AND r.ip <> ''`).Scan(&count)
+	return count, err
+}
+
 func (s *Store) DistinctUnresolvedIPs(limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 60
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.rdb.Query(`
 		SELECT r.ip, COUNT(*) AS c
 		FROM requests r
 		LEFT JOIN ip_intel g ON r.ip = g.ip
@@ -420,7 +434,7 @@ func (s *Store) QueryRequests(f QueryFilter) (*QueryResult, error) {
 	join, where, args := buildWhere(f)
 
 	var total int64
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM requests r"+join+where, args...).Scan(&total); err != nil {
+	if err := s.rdb.QueryRow("SELECT COUNT(*) FROM requests r"+join+where, args...).Scan(&total); err != nil {
 		return nil, err
 	}
 
@@ -445,7 +459,7 @@ func (s *Store) QueryRequests(f QueryFilter) (*QueryResult, error) {
 		LEFT JOIN ip_intel g ON r.ip = g.ip` + where + ` ORDER BY r.ts_unix DESC, r.id DESC LIMIT ? OFFSET ?`
 
 	qArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.db.Query(q, qArgs...)
+	rows, err := s.rdb.Query(q, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +522,7 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 	}
 
 	var minTS, maxTS int64
-	err := s.db.QueryRow(`
+	err := s.rdb.QueryRow(`
 		SELECT COUNT(*),
 		       COUNT(DISTINCT r.ip),
 		       COALESCE(SUM(r.body_bytes), 0),
@@ -525,9 +539,14 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 		return nil, err
 	}
 
+	res.RangeEarliestUnix = minTS
+	res.RangeLatestUnix = maxTS
+
 	corpusFilter := QueryFilter{ServerIDs: f.ServerIDs, ExcludeServerIDs: f.ExcludeServerIDs}
 	_, cWhere, cArgs := buildWhere(corpusFilter)
-	_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(r.ts_unix), 0) FROM requests r`+cWhere, cArgs...).Scan(&res.CorpusTotal, &res.CorpusLatestUnix)
+	_ = s.rdb.QueryRow(`SELECT COUNT(*), COALESCE(MIN(r.ts_unix), 0), COALESCE(MAX(r.ts_unix), 0) FROM requests r`+cWhere, cArgs...).Scan(
+		&res.CorpusTotal, &res.CorpusEarliestUnix, &res.CorpusLatestUnix,
+	)
 
 	if res.TotalRequests == 0 {
 		res.BucketSeconds = 3600
@@ -545,7 +564,7 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 	bucketSec := chooseBucketSeconds(startRef, endRef)
 	res.BucketSeconds = bucketSec
 
-	tsRows, err := s.db.Query(fmt.Sprintf(`
+	tsRows, err := s.rdb.Query(fmt.Sprintf(`
 		SELECT (r.ts_unix / %d) * %d AS b,
 		       COUNT(*) AS c,
 		       SUM(CASE WHEN r.status >= 400 THEN 1 ELSE 0 END) AS ec,
@@ -568,7 +587,7 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 	tsRows.Close()
 
 	// By server breakdown
-	srvRows, err := s.db.Query(`
+	srvRows, err := s.rdb.Query(`
 		SELECT r.server_id, COALESCE(s.name, r.server_id), COUNT(*) AS c,
 		       COALESCE(SUM(r.body_bytes), 0),
 		       SUM(CASE WHEN r.status >= 400 THEN 1 ELSE 0 END)
@@ -616,7 +635,7 @@ func (s *Store) Stats(f QueryFilter) (*StatsResult, error) {
 	}
 
 	// Top IPs enriched with ip_intel
-	ipRows, err := s.db.Query(`
+	ipRows, err := s.rdb.Query(`
 		SELECT r.ip, COUNT(*) AS c, COALESCE(SUM(r.body_bytes), 0),
 		       COALESCE(g.country_code, ''), COALESCE(g.country, ''),
 		       COALESCE(g.asn, 0), COALESCE(g.org, ''), COALESCE(g.network_type, 'unknown'),
@@ -658,7 +677,7 @@ func (s *Store) topCol(expr, join, where string, args []any, extraCond string, l
 	clause := combineWhere(where, extraCond)
 	q := fmt.Sprintf("SELECT %s AS k, COUNT(*) AS c FROM requests r%s%s GROUP BY k ORDER BY c DESC LIMIT ?", expr, join, clause)
 	qArgs := append(append([]any{}, args...), limit)
-	rows, err := s.db.Query(q, qArgs...)
+	rows, err := s.rdb.Query(q, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -678,7 +697,7 @@ func (s *Store) topColExtra(expr, extraExpr, join, where string, args []any, ext
 	clause := combineWhere(where, extraCond)
 	q := fmt.Sprintf("SELECT %s AS k, MAX(%s), COUNT(*) AS c FROM requests r%s%s GROUP BY k ORDER BY c DESC LIMIT ?", expr, extraExpr, join, clause)
 	qArgs := append(append([]any{}, args...), limit)
-	rows, err := s.db.Query(q, qArgs...)
+	rows, err := s.rdb.Query(q, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -708,7 +727,7 @@ func combineWhere(where, extra string) string {
 func (s *Store) GeoAggregate(f QueryFilter) ([]GeoCountItem, error) {
 	_, where, args := buildWhere(f)
 	clause := combineWhere(where, "g.status = 'ok' AND g.country_code <> ''")
-	rows, err := s.db.Query(`
+	rows, err := s.rdb.Query(`
 		SELECT g.country_code, MAX(g.country), AVG(g.lat), AVG(g.lon),
 		       COUNT(*) AS c,
 		       COUNT(DISTINCT r.ip),
@@ -734,6 +753,18 @@ func (s *Store) GeoAggregate(f QueryFilter) ([]GeoCountItem, error) {
 	return out, rows.Err()
 }
 
+// GeoPrivateRequests counts requests in filter f originating from private/loopback/LAN IPs.
+func (s *Store) GeoPrivateRequests(f QueryFilter) (int64, error) {
+	_, where, args := buildWhere(f)
+	clause := combineWhere(where, "g.status = 'private'")
+	var count int64
+	err := s.rdb.QueryRow(`
+		SELECT COUNT(*)
+		FROM requests r
+		JOIN ip_intel g ON r.ip = g.ip`+clause, args...).Scan(&count)
+	return count, err
+}
+
 // GeoCities returns top resolved cities/regions with coordinates for fine-grained 3D globe beacons.
 func (s *Store) GeoCities(f QueryFilter, limit int) ([]CityCountItem, error) {
 	if limit <= 0 || limit > 200 {
@@ -742,7 +773,7 @@ func (s *Store) GeoCities(f QueryFilter, limit int) ([]CityCountItem, error) {
 	_, where, args := buildWhere(f)
 	clause := combineWhere(where, "g.status = 'ok' AND g.country_code <> ''")
 	qArgs := append(append([]any{}, args...), limit)
-	rows, err := s.db.Query(`
+	rows, err := s.rdb.Query(`
 		SELECT g.country_code, MAX(g.country), COALESCE(g.region, ''), COALESCE(g.city, ''),
 		       AVG(g.lat), AVG(g.lon), COUNT(*) AS c, COUNT(DISTINCT r.ip)
 		FROM requests r
